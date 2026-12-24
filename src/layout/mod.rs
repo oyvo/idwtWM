@@ -1841,17 +1841,17 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn move_left(&mut self, focus: bool) {
-        let Some(workspace) = self.active_workspace_mut() else {
+        let Some(monitor) = self.active_monitor() else {
             return;
         };
-        workspace.move_left(focus);
+        monitor.move_left_or_to_workspace_left(focus);
     }
 
     pub fn move_right(&mut self, focus: bool) {
-        let Some(workspace) = self.active_workspace_mut() else {
+        let Some(monitor) = self.active_monitor() else {
             return;
         };
-        workspace.move_right(focus);
+        monitor.move_right_or_to_workspace_right(focus);
     }
 
     pub fn move_column_to_first(&mut self, focus: bool) {
@@ -1972,17 +1972,17 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn focus_left(&mut self) {
-        let Some(workspace) = self.active_workspace_mut() else {
+        let Some(monitor) = self.active_monitor() else {
             return;
         };
-        workspace.focus_left();
+        monitor.focus_left_or_workspace_left();
     }
 
     pub fn focus_right(&mut self) {
-        let Some(workspace) = self.active_workspace_mut() else {
+        let Some(monitor) = self.active_monitor() else {
             return;
         };
-        workspace.focus_right();
+        monitor.focus_right_or_workspace_right();
     }
 
     pub fn focus_column_first(&mut self) {

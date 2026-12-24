@@ -822,6 +822,30 @@ impl<W: LayoutElement> Monitor<W> {
         }
     }
 
+    pub fn focus_left_or_workspace_left(&mut self) {
+        if !self.active_workspace().focus_left() {
+            self.switch_workspace_up(true);
+        }
+    }
+
+    pub fn focus_right_or_workspace_right(&mut self) {
+        if !self.active_workspace().focus_right() {
+            self.switch_workspace_down(true);
+        }
+    }
+
+    pub fn move_left_or_to_workspace_left(&mut self, focus: bool) {
+        if !self.active_workspace().move_left(focus) {
+            self.move_column_to_workspace_up(focus);
+        }
+    }
+
+    pub fn move_right_or_to_workspace_right(&mut self, focus: bool) {
+        if !self.active_workspace().move_right(focus) {
+            self.move_column_to_workspace_down(focus);
+        }
+    }
+
     pub fn move_to_workspace_up(&mut self, activate: ActivateWindow) {
         let new_idx = self.active_workspace_idx.saturating_sub(1);
         self.move_to_workspace(None, new_idx, activate);

@@ -1804,6 +1804,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
 
         // If already merged (2+ windows), unmerge and return active window to center 50%.
         if self.columns[row_idx].tiles.len() > 1 {
+            self.columns[row_idx].is_full_width = false;
             let row_y = self.column_x(row_idx);
             let col = &self.columns[row_idx];
             let expel_tile_idx = if col.active_tile_idx == col.tiles.len() - 1 {
@@ -2548,7 +2549,54 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return;
         }
 
-        let col = &mut self.columns[self.active_column_idx];
+        let row_idx = self.active_column_idx;
+        if self.columns[row_idx].tiles.len() > 1 {
+            let anim_config = self.options.animations.window_movement.0;
+            let row_y = self.column_x(row_idx);
+
+            // Expand the remaining active tile to full width in the same transaction.
+            self.columns[row_idx].is_pending_maximized = false;
+            self.columns[row_idx].is_full_width = true;
+
+            while self.columns[row_idx].tiles.len() > 1 {
+                let col = &self.columns[row_idx];
+                let expel_tile_idx = if col.active_tile_idx == 0 {
+                    col.tiles.len() - 1
+                } else {
+                    0
+                };
+
+                let prev_off = col.render_offset() + col.tile_offset(expel_tile_idx);
+                let removed = self.remove_tile_by_idx(
+                    row_idx,
+                    expel_tile_idx,
+                    Transaction::new(),
+                    Some(anim_config),
+                );
+
+                let target_row_idx = row_idx + 1;
+                self.add_tile(
+                    Some(target_row_idx),
+                    removed.tile,
+                    false,
+                    removed.width,
+                    false,
+                    Some(anim_config),
+                );
+
+                let new_row_y = self.column_x(target_row_idx);
+                let new_col = &mut self.columns[target_row_idx];
+                let mut offset = prev_off - new_col.tile_offset(0);
+                offset.y += row_y - new_row_y;
+                new_col.tiles[0].animate_move_from_with_config(offset, anim_config);
+            }
+
+            let col = &mut self.columns[row_idx];
+            cancel_resize_for_column(&mut self.interactive_resize, col);
+            return;
+        }
+
+        let col = &mut self.columns[row_idx];
         col.toggle_full_width();
 
         cancel_resize_for_column(&mut self.interactive_resize, col);
@@ -2772,7 +2820,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
     }
 
     pub fn set_fullscreen(&mut self, window: &W::Id, is_fullscreen: bool) -> bool {
-        let mut col_idx = self
+        let col_idx = self
             .columns
             .iter()
             .position(|col| col.contains(window))
@@ -2782,28 +2830,16 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
-        let mut col = &mut self.columns[col_idx];
-        let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
-
+        let col = &mut self.columns[col_idx];
         cancel_resize_for_column(&mut self.interactive_resize, col);
-
-        if is_fullscreen && (col.tiles.len() > 1 && !is_tabbed) {
-            // This wasn't the only window in its column; extract it into a separate column.
-            self.consume_or_expel_window_right(Some(window));
-            col_idx += 1;
-            col = &mut self.columns[col_idx];
-        }
-
         col.set_fullscreen(is_fullscreen);
-
-        // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
 
         true
     }
 
     pub fn set_maximized(&mut self, window: &W::Id, maximize: bool) -> bool {
-        let mut col_idx = self
+        let col_idx = self
             .columns
             .iter()
             .position(|col| col.contains(window))
@@ -2813,21 +2849,9 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
-        let mut col = &mut self.columns[col_idx];
-        let is_tabbed = col.display_mode == ColumnDisplay::Tabbed;
-
+        let col = &mut self.columns[col_idx];
         cancel_resize_for_column(&mut self.interactive_resize, col);
-
-        if maximize && (col.tiles.len() > 1 && !is_tabbed) {
-            // This wasn't the only window in its column; extract it into a separate column.
-            self.consume_or_expel_window_right(Some(window));
-            col_idx += 1;
-            col = &mut self.columns[col_idx];
-        }
-
         col.set_maximized(maximize);
-
-        // With place_within_column, the tab indicator changes the column size immediately.
         self.data[col_idx].update(col);
 
         true
@@ -4114,6 +4138,8 @@ impl<W: LayoutElement> Column<W> {
     }
 
     fn update_window(&mut self, window: &W::Id) {
+        let prev_offsets: Vec<_> = self.tile_offsets().take(self.tiles.len()).collect();
+
         let (tile_idx, tile) = self
             .tiles
             .iter_mut()
@@ -4121,20 +4147,17 @@ impl<W: LayoutElement> Column<W> {
             .find(|(_, tile)| tile.window().id() == window)
             .unwrap();
 
-        let prev_width = self.data[tile_idx].size.w;
-
         tile.update_window();
         self.data[tile_idx].update(tile);
+        let has_resize_anim = tile.resize_animation().is_some();
 
-        let offset = prev_width - self.data[tile_idx].size.w;
-        let is_tabbed = self.display_mode == ColumnDisplay::Tabbed;
-
-        if !is_tabbed && offset != 0. && tile.resize_animation().is_some() {
-            for tile in &mut self.tiles[tile_idx + 1..] {
-                tile.animate_move_from_with_config(
-                    Point::from((offset, 0.)),
-                    self.options.animations.window_resize.anim,
-                );
+        if has_resize_anim {
+            let anim = self.options.animations.window_resize.anim;
+            for ((tile, new_off), prev_off) in zip(self.tiles_mut(), prev_offsets) {
+                let delta = prev_off - new_off;
+                if delta.x != 0. || delta.y != 0. {
+                    tile.animate_move_from_with_config(delta, anim);
+                }
             }
         }
     }
@@ -4190,7 +4213,7 @@ impl<W: LayoutElement> Column<W> {
             for (tile_idx, tile) in self.tiles.iter_mut().enumerate() {
                 // In tabbed mode, only the visible window participates in the transaction.
                 let is_active = tile_idx == self.active_tile_idx;
-                let transaction = if self.display_mode == ColumnDisplay::Tabbed && !is_active {
+                let transaction = if !is_active {
                     None
                 } else {
                     Some(transaction.clone())
@@ -4302,7 +4325,9 @@ impl<W: LayoutElement> Column<W> {
     }
 
     fn width(&self) -> f64 {
-        let mut tiles_width = if self.display_mode == ColumnDisplay::Tabbed {
+        let stacked = self.display_mode == ColumnDisplay::Tabbed
+            || !self.sizing_mode().is_normal();
+        let mut tiles_width = if stacked {
             self.data
                 .iter()
                 .map(|data| NotNan::new(data.size.w).unwrap())
@@ -4693,10 +4718,6 @@ impl<W: LayoutElement> Column<W> {
             return;
         }
 
-        if is_fullscreen {
-            assert!(self.tiles.len() == 1 || self.display_mode == ColumnDisplay::Tabbed);
-        }
-
         self.is_pending_fullscreen = is_fullscreen;
         self.update_tile_sizes(true);
     }
@@ -4704,10 +4725,6 @@ impl<W: LayoutElement> Column<W> {
     fn set_maximized(&mut self, maximize: bool) {
         if self.is_pending_maximized == maximize {
             return;
-        }
-
-        if maximize {
-            assert!(self.tiles.len() == 1 || self.display_mode == ColumnDisplay::Tabbed);
         }
 
         self.is_pending_maximized = maximize;
@@ -4798,10 +4815,11 @@ impl<W: LayoutElement> Column<W> {
         data: impl Iterator<Item = TileData>,
     ) -> impl Iterator<Item = Point<f64, Logical>> {
         let gaps = self.options.layout.gaps;
-        let tabbed = self.display_mode == ColumnDisplay::Tabbed;
         let sizing_mode = self.sizing_mode();
+        let stacked = self.display_mode == ColumnDisplay::Tabbed
+            || !sizing_mode.is_normal();
 
-        let total_width = if tabbed {
+        let total_width = if stacked {
             self.data
                 .iter()
                 .map(|data| NotNan::new(data.size.w).unwrap())
@@ -4850,7 +4868,7 @@ impl<W: LayoutElement> Column<W> {
                 pos.y += (max_height - data.size.h) / 2.;
             }
 
-            if !tabbed {
+            if !stacked {
                 origin.x += data.size.w + gaps;
             }
 
@@ -4899,7 +4917,8 @@ impl<W: LayoutElement> Column<W> {
 
         let active = active.iter().map(|tile| (tile, true));
 
-        let rest_visible = self.display_mode != ColumnDisplay::Tabbed;
+        let rest_visible = self.display_mode != ColumnDisplay::Tabbed
+            && self.sizing_mode().is_normal();
         let rest = first.iter().chain(rest);
         let rest = rest.map(move |tile| (tile, rest_visible));
 

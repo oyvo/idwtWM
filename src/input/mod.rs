@@ -4026,35 +4026,18 @@ impl State {
                         redraw |= self
                             .niri
                             .layout
-                            .workspace_switch_gesture_end(Some(true))
+                            .view_offset_gesture_end(Some(true))
                             .is_some();
                     } else {
                         redraw |= self
                             .niri
                             .layout
-                            .view_offset_gesture_end(Some(true))
+                            .workspace_switch_gesture_end(Some(true))
                             .is_some();
                     }
                 } else {
                     // Maybe begin, then update.
                     if is_vertical {
-                        if action.begin() {
-                            if let Some(output) = self.niri.output_under_cursor() {
-                                self.niri
-                                    .layout
-                                    .workspace_switch_gesture_begin(&output, true);
-                                redraw = true;
-                            }
-                        }
-
-                        let res = self
-                            .niri
-                            .layout
-                            .workspace_switch_gesture_update(vertical, timestamp, true);
-                        if let Some(Some(_)) = res {
-                            redraw = true;
-                        }
-                    } else {
                         if action.begin() {
                             if let Some((output, ws)) = self.niri.workspace_under_cursor(true) {
                                 let ws_id = ws.id();
@@ -4073,7 +4056,24 @@ impl State {
                         let res = self
                             .niri
                             .layout
-                            .view_offset_gesture_update(horizontal, timestamp, true);
+                            .view_offset_gesture_update(vertical, timestamp, true);
+                        if let Some(Some(_)) = res {
+                            redraw = true;
+                        }
+                    } else {
+                        if action.begin() {
+                            if let Some(output) = self.niri.output_under_cursor() {
+                                self.niri
+                                    .layout
+                                    .workspace_switch_gesture_begin(&output, true);
+                                redraw = true;
+                            }
+                        }
+
+                        let res = self
+                            .niri
+                            .layout
+                            .workspace_switch_gesture_update(horizontal, timestamp, true);
                         if let Some(Some(_)) = res {
                             redraw = true;
                         }
@@ -4092,13 +4092,13 @@ impl State {
                         redraw |= self
                             .niri
                             .layout
-                            .workspace_switch_gesture_end(Some(true))
+                            .view_offset_gesture_end(Some(true))
                             .is_some();
                     } else {
                         redraw |= self
                             .niri
                             .layout
-                            .view_offset_gesture_end(Some(true))
+                            .workspace_switch_gesture_end(Some(true))
                             .is_some();
                     }
                 }
@@ -4710,6 +4710,10 @@ impl State {
 
                 if let Some(output) = self.niri.output_under_cursor() {
                     if cx.abs() > cy.abs() {
+                        self.niri
+                            .layout
+                            .workspace_switch_gesture_begin(&output, true);
+                    } else {
                         let output_ws = if is_overview_open {
                             self.niri.workspace_under_cursor(true)
                         } else {
@@ -4727,10 +4731,6 @@ impl State {
                                 .layout
                                 .view_offset_gesture_begin(&output, Some(ws_idx), true);
                         }
-                    } else {
-                        self.niri
-                            .layout
-                            .workspace_switch_gesture_begin(&output, true);
                     }
                 }
             }
@@ -4742,7 +4742,7 @@ impl State {
         let res = self
             .niri
             .layout
-            .workspace_switch_gesture_update(delta_y, timestamp, true);
+            .workspace_switch_gesture_update(delta_x, timestamp, true);
         if let Some(output) = res {
             if let Some(output) = output {
                 self.niri.queue_redraw(&output);
@@ -4753,7 +4753,7 @@ impl State {
         let res = self
             .niri
             .layout
-            .view_offset_gesture_update(delta_x, timestamp, true);
+            .view_offset_gesture_update(delta_y, timestamp, true);
         if let Some(output) = res {
             if let Some(output) = output {
                 self.niri.queue_redraw(&output);

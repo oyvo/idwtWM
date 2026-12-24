@@ -909,8 +909,8 @@ impl<W: LayoutElement> Monitor<W> {
         // source workspace itself was removed, don't bother animating this since the removal is
         // instant anyway.
         if let Some(source_workspace_idx) = self.idx_of_ws(source_id) {
-            old_render_pos.y +=
-                self.workspace_size_with_gap(1.).h * (source_workspace_idx as f64 - new_idx as f64);
+            old_render_pos.x +=
+                self.workspace_size_with_gap(1.).w * (source_workspace_idx as f64 - new_idx as f64);
         }
 
         let (tile, new_render_pos) = self.workspaces[new_idx]
@@ -961,9 +961,9 @@ impl<W: LayoutElement> Monitor<W> {
 
         let column = workspace.remove_active_column().unwrap();
 
-        // Animate vertical movement between workspaces.
-        old_render_pos.y +=
-            self.workspace_size_with_gap(1.).h * (source_workspace_idx as f64 - new_idx as f64);
+        // Animate horizontal movement between workspaces.
+        old_render_pos.x +=
+            self.workspace_size_with_gap(1.).w * (source_workspace_idx as f64 - new_idx as f64);
 
         // If the view is following the column, match the animation.
         let config = if activate {
@@ -1173,14 +1173,14 @@ impl<W: LayoutElement> Monitor<W> {
                     let gap = self.workspace_gap(zoom);
 
                     let hint_gap = round_logical_in_physical(scale, gap * 0.1);
-                    let hint_height = gap - hint_gap * 2.;
+                    let hint_width = gap - hint_gap * 2.;
 
                     let next_ws_geo = self.workspaces_render_geo().nth(ws_idx).unwrap();
-                    let hint_width = round_logical_in_physical(scale, next_ws_geo.size.w * 0.75);
-                    let hint_x =
-                        round_logical_in_physical(scale, (next_ws_geo.size.w - hint_width) / 2.);
+                    let hint_height = round_logical_in_physical(scale, next_ws_geo.size.h * 0.75);
+                    let hint_y =
+                        round_logical_in_physical(scale, (next_ws_geo.size.h - hint_height) / 2.);
 
-                    let hint_loc_diff = Point::from((-hint_x, hint_height + hint_gap));
+                    let hint_loc_diff = Point::from((hint_width + hint_gap, -hint_y));
                     let hint_loc = next_ws_geo.loc - hint_loc_diff;
                     let hint_size = Size::from((hint_width, hint_height));
 
@@ -1391,7 +1391,7 @@ impl<W: LayoutElement> Monitor<W> {
 
     fn workspace_size_with_gap(&self, zoom: f64) -> Size<f64, Logical> {
         let gap = self.workspace_gap(zoom);
-        self.workspace_size(zoom) + Size::from((0., gap))
+        self.workspace_size(zoom) + Size::from((gap, 0.))
     }
 
     pub fn overview_zoom(&self) -> f64 {
@@ -1476,15 +1476,15 @@ impl<W: LayoutElement> Monitor<W> {
                 // - first_y = -switch_anim.value() * from_height + to * (from_height - current_height)
                 let from = progress_anim.from();
                 let from_zoom = compute_overview_zoom(&self.options, Some(from));
-                let from_ws_height_with_gap = self.workspace_size_with_gap(from_zoom).h;
+                let from_ws_width_with_gap = self.workspace_size_with_gap(from_zoom).w;
 
                 let zoom = self.overview_zoom();
-                let ws_height_with_gap = self.workspace_size_with_gap(zoom).h;
+                let ws_width_with_gap = self.workspace_size_with_gap(zoom).w;
 
-                let first_ws_y = -switch_anim.value() * from_ws_height_with_gap
-                    + switch_anim.to() * (from_ws_height_with_gap - ws_height_with_gap);
+                let first_ws_x = -switch_anim.value() * from_ws_width_with_gap
+                    + switch_anim.to() * (from_ws_width_with_gap - ws_width_with_gap);
 
-                return -first_ws_y / ws_height_with_gap;
+                return -first_ws_x / ws_width_with_gap;
             }
         };
 
@@ -1501,25 +1501,25 @@ impl<W: LayoutElement> Monitor<W> {
 
         let ws_size = self.workspace_size(zoom);
         let gap = self.workspace_gap(zoom);
-        let ws_height_with_gap = ws_size.h + gap;
+        let ws_width_with_gap = ws_size.w + gap;
 
         let static_offset = (self.view_size.to_point() - ws_size.to_point()).downscale(2.);
         let static_offset = static_offset
             .to_physical_precise_round(scale)
             .to_logical(scale);
 
-        let first_ws_y = -self.workspace_render_idx() * ws_height_with_gap;
-        let first_ws_y = round_logical_in_physical(scale, first_ws_y);
+        let first_ws_x = -self.workspace_render_idx() * ws_width_with_gap;
+        let first_ws_x = round_logical_in_physical(scale, first_ws_x);
 
         // Return position for one-past-last workspace too.
         (0..=self.workspaces.len()).map(move |idx| {
-            let y = first_ws_y + idx as f64 * ws_height_with_gap;
-            let loc = Point::from((0., y)) + static_offset;
+            let x = first_ws_x + idx as f64 * ws_width_with_gap;
+            let loc = Point::from((x, 0.)) + static_offset;
 
             // Even though all components that go into loc are rounded to physical pixels, the
             // floating point addition may lose precision. This can result for example in the
-            // current workspace having y = 0.0000000000002 and thus missing pointer hits at the
-            // monitor edge with y = 0. So, post-round the location too.
+            // current workspace having x = 0.0000000000002 and thus missing pointer hits at the
+            // monitor edge with x = 0. So, post-round the location too.
             let loc = loc.to_physical_precise_round(scale).to_logical(scale);
 
             Rectangle::new(loc, ws_size)
@@ -1572,9 +1572,9 @@ impl<W: LayoutElement> Monitor<W> {
         pos_within_output: Point<f64, Logical>,
     ) -> Option<(&Workspace<W>, Rectangle<f64, Logical>)> {
         let (ws, geo) = self.workspaces_with_render_geo().find_map(|(ws, geo)| {
-            // Extend width to entire output.
-            let loc = Point::from((0., geo.loc.y));
-            let size = Size::from((self.view_size.w, geo.size.h));
+            // Extend height to entire output.
+            let loc = Point::from((geo.loc.x, 0.));
+            let size = Size::from((geo.size.w, self.view_size.h));
             let bounds = Rectangle::new(loc, size);
 
             bounds.contains(pos_within_output).then_some((ws, geo))
@@ -1626,13 +1626,13 @@ impl<W: LayoutElement> Monitor<W> {
         // Monitors always have at least one workspace.
         let ((idx, ws), geo) = iter.next().unwrap();
 
-        // Check if above first.
-        if pos_within_output.y < geo.loc.y {
+        // Check if left of first.
+        if pos_within_output.x < geo.loc.x {
             return (InsertWorkspace::NewAt(idx), dummy);
         }
 
         let contains = move |geo: Rectangle<f64, Logical>| {
-            geo.loc.y <= pos_within_output.y && pos_within_output.y < geo.loc.y + geo.size.h
+            geo.loc.x <= pos_within_output.x && pos_within_output.x < geo.loc.x + geo.size.w
         };
 
         // Check first.
@@ -1643,9 +1643,9 @@ impl<W: LayoutElement> Monitor<W> {
         let mut last_geo = geo;
         let mut last_idx = idx;
         for ((idx, ws), geo) in iter {
-            // Check gap above.
-            let gap_loc = Point::from((last_geo.loc.x, last_geo.loc.y + last_geo.size.h));
-            let gap_size = Size::from((geo.size.w, geo.loc.y - gap_loc.y));
+            // Check gap to the left.
+            let gap_loc = Point::from((last_geo.loc.x + last_geo.size.w, last_geo.loc.y));
+            let gap_size = Size::from((geo.loc.x - gap_loc.x, geo.size.h));
             let gap_geo = Rectangle::new(gap_loc, gap_size);
             if contains(gap_geo) {
                 return (InsertWorkspace::NewAt(idx), dummy);
@@ -1660,7 +1660,7 @@ impl<W: LayoutElement> Monitor<W> {
             last_idx = idx;
         }
 
-        // Anything below.
+        // Anything to the right.
         (InsertWorkspace::NewAt(last_idx + 1), dummy)
     }
 
@@ -1712,8 +1712,8 @@ impl<W: LayoutElement> Monitor<W> {
         let _span = tracy_client::span!("Monitor::render_workspaces");
 
         let scale = self.scale.fractional_scale();
-        // Ceil the height in physical pixels.
-        let height = (self.view_size.h * scale).ceil() as i32;
+        // Ceil the width in physical pixels.
+        let width = (self.view_size.w * scale).ceil() as i32;
 
         let zoom = self.overview_zoom();
 
@@ -1762,8 +1762,8 @@ impl<W: LayoutElement> Monitor<W> {
             let crop_bounds =
                 if cull && (self.workspace_switch.is_some() || self.overview_progress.is_some()) {
                     Rectangle::new(
-                        Point::from((-i32::MAX / 2, 0)),
-                        Size::from((i32::MAX, height)),
+                        Point::from((0, -i32::MAX / 2)),
+                        Size::from((width, i32::MAX)),
                     )
                 } else {
                     Rectangle::new(
@@ -1935,10 +1935,10 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         let zoom = self.overview_zoom();
-        let total_height = if gesture.is_touchpad {
+        let total_width = if gesture.is_touchpad {
             WORKSPACE_GESTURE_MOVEMENT
         } else {
-            self.workspace_size_with_gap(1.).h
+            self.workspace_size_with_gap(1.).w
         };
 
         let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
@@ -1958,7 +1958,7 @@ impl<W: LayoutElement> Monitor<W> {
 
         gesture.tracker.push(delta_y, timestamp);
 
-        let pos = gesture.tracker.pos() / total_height;
+        let pos = gesture.tracker.pos() / total_width;
 
         let (min, max) = gesture.min_max(self.workspaces.len());
         let new_idx = gesture.start_idx + pos;
@@ -1985,38 +1985,38 @@ impl<W: LayoutElement> Monitor<W> {
         };
 
         let config = &self.options.gestures.dnd_edge_workspace_switch;
-        let trigger_height = config.trigger_height;
+        let trigger_width = config.trigger_height;
 
-        // Restrict the scrolling horizontally to the strip of workspaces to avoid unwanted trigger
-        // after using the hot corner or during horizontal scroll.
-        let width = self.view_size.w * zoom;
-        let x = pos.x - (self.view_size.w - width) / 2.;
+        // Restrict the scrolling vertically to the strip of workspaces.
+        let height = self.view_size.h * zoom;
+        let y = pos.y - (self.view_size.h - height) / 2.;
 
         // Consider the working area so layer-shell docks and such don't prevent scrolling.
-        let y = pos.y - self.working_area.loc.y;
-        let height = self.working_area.size.h;
+        let x = pos.x - self.working_area.loc.x;
+        let width = self.working_area.size.w;
 
-        let y = y.clamp(0., height);
-        let trigger_height = trigger_height.clamp(0., height / 2.);
+        let x = x.clamp(0., width);
+        let trigger_width = trigger_width.clamp(0., width / 2.);
 
-        let delta = if x < 0. || width <= x {
-            // Outside the bounds horizontally.
+        let delta = if y < 0. || height <= y {
+            // Outside the bounds vertically.
             0.
-        } else if y < trigger_height {
-            -(trigger_height - y)
-        } else if height - y < trigger_height {
-            trigger_height - (height - y)
+        } else if x < trigger_width {
+            -(trigger_width - x)
+        } else if width - x < trigger_width {
+            trigger_width - (width - x)
         } else {
             0.
         };
 
-        let delta = if trigger_height < 0.01 {
-            // Sanity check for trigger-height 0 or small window sizes.
+        let delta = if trigger_width < 0.01 {
+            // Sanity check for trigger-width 0 or small window sizes.
             0.
         } else {
             // Normalize to [0, 1].
-            delta / trigger_height
+            delta / trigger_width
         };
+
         let delta = delta * speed;
 
         let now = self.clock.now_unadjusted();
@@ -2067,12 +2067,12 @@ impl<W: LayoutElement> Monitor<W> {
         }
 
         let zoom = self.overview_zoom();
-        let total_height = if gesture.dnd_last_event_time.is_some() {
+        let total_width = if gesture.dnd_last_event_time.is_some() {
             WORKSPACE_DND_EDGE_SCROLL_MOVEMENT
         } else if gesture.is_touchpad {
             WORKSPACE_GESTURE_MOVEMENT
         } else {
-            self.workspace_size_with_gap(1.).h
+            self.workspace_size_with_gap(1.).w
         };
 
         let Some(WorkspaceSwitch::Gesture(gesture)) = &mut self.workspace_switch else {
@@ -2086,9 +2086,9 @@ impl<W: LayoutElement> Monitor<W> {
         let mut rubber_band = WORKSPACE_GESTURE_RUBBER_BAND;
         rubber_band.limit /= zoom;
 
-        let mut velocity = gesture.tracker.velocity() / total_height;
-        let current_pos = gesture.tracker.pos() / total_height;
-        let pos = gesture.tracker.projected_end_pos() / total_height;
+        let mut velocity = gesture.tracker.velocity() / total_width;
+        let current_pos = gesture.tracker.pos() / total_width;
+        let pos = gesture.tracker.projected_end_pos() / total_width;
 
         let (min, max) = gesture.min_max(self.workspaces.len());
         let new_idx = gesture.start_idx + pos;

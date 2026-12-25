@@ -33,6 +33,7 @@ pub mod appearance;
 pub mod binds;
 pub mod debug;
 pub mod error;
+pub mod lua;
 pub mod gestures;
 pub mod input;
 pub mod layer_rule;

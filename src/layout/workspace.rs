@@ -378,6 +378,10 @@ impl<W: LayoutElement> Workspace<W> {
         self.scrolling.are_transitions_ongoing() || self.floating.are_transitions_ongoing()
     }
 
+    pub fn set_overview_zoom(&mut self, zoom: f64) {
+        self.scrolling.set_overview_zoom(zoom);
+    }
+
     pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
         self.scrolling
             .update_render_elements(is_active && !self.floating_is_active.get(), layer);
@@ -825,7 +829,11 @@ impl<W: LayoutElement> Workspace<W> {
             Some(Some(width)) => Some(width),
             Some(None) => None,
             None if is_floating => None,
-            None => self.options.layout.default_column_width,
+            None => self
+                .options
+                .layout
+                .default_column_width
+                .or(Some(PresetSize::Proportion(0.5))),
         }
     }
 
@@ -1943,17 +1951,17 @@ impl<W: LayoutElement> Workspace<W> {
         let config = &self.options.gestures.dnd_edge_view_scroll;
         let trigger_width = config.trigger_width;
 
-        // This working area intentionally does not include extra struts from Options.
-        let x = pos.x - self.working_area.loc.x;
-        let width = self.working_area.size.w;
+        // Vertical DnD scrolling along rows.
+        let y = pos.y - self.working_area.loc.y;
+        let height = self.working_area.size.h;
 
-        let x = x.clamp(0., width);
-        let trigger_width = trigger_width.clamp(0., width / 2.);
+        let y = y.clamp(0., height);
+        let trigger_width = trigger_width.clamp(0., height / 2.);
 
-        let delta = if x < trigger_width {
-            -(trigger_width - x)
-        } else if width - x < trigger_width {
-            trigger_width - (width - x)
+        let delta = if y < trigger_width {
+            -(trigger_width - y)
+        } else if height - y < trigger_width {
+            trigger_width - (height - y)
         } else {
             0.
         };

@@ -1143,7 +1143,9 @@ impl<W: LayoutElement> Monitor<W> {
             ws.update_render_elements(is_active, RenderLayer::MovingBetweenWorkspaces);
         }
 
+        let zoom = self.overview_zoom();
         for (ws, geo) in self.workspaces_with_render_geo_mut(true) {
+            ws.set_overview_zoom(zoom);
             ws.update_render_elements(is_active, RenderLayer::Normal);
 
             if Some(ws.id()) == insert_hint_ws_id {

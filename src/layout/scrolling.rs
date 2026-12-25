@@ -93,6 +93,9 @@ pub struct ScrollingSpace<W: LayoutElement> {
 
     /// Configurable properties of the layout.
     options: Rc<Options>,
+
+    /// Latest overview zoom factor used for vertical row culling.
+    overview_zoom: f64,
 }
 
 niri_render_elements! {
@@ -339,6 +342,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             scale,
             clock,
             options,
+            overview_zoom: 1.,
         }
     }
 
@@ -428,19 +432,45 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             || !self.closing_windows.is_empty()
     }
 
+    pub fn set_overview_zoom(&mut self, zoom: f64) {
+        self.overview_zoom = zoom.clamp(0.0001, 1.);
+    }
+
+    fn visible_y_bounds(&self) -> (f64, f64) {
+        let view_h = self.view_size.h;
+        let zoom = self.overview_zoom;
+        let extra = if zoom < 1. {
+            view_h * (1. / zoom - 1.) * 0.5 + 32.
+        } else {
+            0.
+        };
+        (-extra, view_h + extra)
+    }
+
     pub fn update_render_elements(&mut self, is_active: bool, layer: RenderLayer) {
-        let view_pos = Point::from((0., self.view_pos()));
+        let view_pos_y = self.view_pos();
+        let view_pos = Point::from((0., view_pos_y));
         let view_size = self.view_size;
         let active_idx = self.active_column_idx;
+        let (min_y, max_y) = self.visible_y_bounds();
         for (col_idx, (col, col_y)) in self.columns_mut().enumerate() {
             // Skip columns belonging to a different render layer.
             if layer.is_normal() == col.is_moving_between_workspaces() {
                 continue;
             }
 
+            let col_render_off = col.render_offset();
+            if layer.is_normal() && !col.are_animations_ongoing() {
+                let row_top = col_y - view_pos_y + col_render_off.y;
+                let row_bottom = row_top + col.height();
+                if row_bottom <= min_y || row_top >= max_y {
+                    continue;
+                }
+            }
+
             let is_active = is_active && col_idx == active_idx;
             let col_off = Point::from((0., col_y));
-            let col_pos = view_pos - col_off - col.render_offset();
+            let col_pos = view_pos - col_off - col_render_off;
             let view_rect = Rectangle::new(col_pos, view_size);
             col.update_render_elements(is_active, view_rect);
         }
@@ -2819,6 +2849,45 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         self.animate_view_offset_to_column(None, self.active_column_idx, None);
     }
 
+    fn expel_other_tiles_below(&mut self, row_idx: usize, keep_window: &W::Id) {
+        let anim_config = self.options.animations.window_movement.0;
+        let row_y = self.column_x(row_idx);
+
+        while self.columns[row_idx].tiles.len() > 1 {
+            let col = &self.columns[row_idx];
+            let keep_idx = col.position(keep_window).unwrap();
+            let expel_tile_idx = if keep_idx == 0 {
+                col.tiles.len() - 1
+            } else {
+                0
+            };
+
+            let prev_off = col.render_offset() + col.tile_offset(expel_tile_idx);
+            let removed = self.remove_tile_by_idx(
+                row_idx,
+                expel_tile_idx,
+                Transaction::new(),
+                Some(anim_config),
+            );
+
+            let target_row_idx = row_idx + 1;
+            self.add_tile(
+                Some(target_row_idx),
+                removed.tile,
+                false,
+                removed.width,
+                false,
+                Some(anim_config),
+            );
+
+            let new_row_y = self.column_x(target_row_idx);
+            let new_col = &mut self.columns[target_row_idx];
+            let mut offset = prev_off - new_col.tile_offset(0);
+            offset.y += row_y - new_row_y;
+            new_col.tiles[0].animate_move_from_with_config(offset, anim_config);
+        }
+    }
+
     pub fn set_fullscreen(&mut self, window: &W::Id, is_fullscreen: bool) -> bool {
         let col_idx = self
             .columns
@@ -2830,8 +2899,14 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
+        let is_tabbed = self.columns[col_idx].display_mode == ColumnDisplay::Tabbed;
+        cancel_resize_for_column(&mut self.interactive_resize, &mut self.columns[col_idx]);
+
+        if is_fullscreen && self.columns[col_idx].tiles.len() > 1 && !is_tabbed {
+            self.expel_other_tiles_below(col_idx, window);
+        }
+
         let col = &mut self.columns[col_idx];
-        cancel_resize_for_column(&mut self.interactive_resize, col);
         col.set_fullscreen(is_fullscreen);
         self.data[col_idx].update(col);
 
@@ -2849,8 +2924,14 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             return false;
         }
 
+        let is_tabbed = self.columns[col_idx].display_mode == ColumnDisplay::Tabbed;
+        cancel_resize_for_column(&mut self.interactive_resize, &mut self.columns[col_idx]);
+
+        if maximize && self.columns[col_idx].tiles.len() > 1 && !is_tabbed {
+            self.expel_other_tiles_below(col_idx, window);
+        }
+
         let col = &mut self.columns[col_idx];
-        cancel_resize_for_column(&mut self.interactive_resize, col);
         col.set_maximized(maximize);
         self.data[col_idx].update(col);
 
@@ -2900,6 +2981,7 @@ impl<W: LayoutElement> ScrollingSpace<W> {
         }
 
         let mut first = true;
+        let (min_y, max_y) = self.visible_y_bounds();
 
         // This matches self.tiles_with_render_positions().
         for (col, col_pos) in self.columns_with_render_positions() {
@@ -2907,6 +2989,15 @@ impl<W: LayoutElement> ScrollingSpace<W> {
             if layer.is_normal() == col.is_moving_between_workspaces() {
                 first = false;
                 continue;
+            }
+
+            if layer.is_normal() && !col.are_animations_ongoing() {
+                let row_top = col_pos.y;
+                let row_bottom = row_top + col.height();
+                if row_bottom <= min_y || row_top >= max_y {
+                    first = false;
+                    continue;
+                }
             }
 
             // Draw the tab indicator on top.

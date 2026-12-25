@@ -59,6 +59,13 @@ rust-version.workspace = true
 readme = "README.md"
 keywords = ["wayland", "compositor", "tiling", "smithay", "wm"]
 
+[lib]
+name = "niri"
+
+[[bin]]
+name = "idwt"
+path = "src/main.rs"
+
 [dependencies]
 accesskit = { version = "0.25", optional = true }
 accesskit_unix = { version = "0.23", optional = true }
@@ -164,8 +171,9 @@ dinit = []
 workspace = true
 
 [profile.release]
-debug = "line-tables-only"
-overflow-checks = true
+debug = false
+strip = "symbols"
+overflow-checks = false
 lto = "thin"
 
 [profile.release.package.niri-config]

@@ -5,6 +5,8 @@ use std::str::FromStr;
 use knuffel::errors::DecodeError;
 use miette::miette;
 use regex::Regex;
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer};
 
 mod merge_with;
 pub use merge_with::*;
@@ -24,7 +26,8 @@ pub struct FloatOrInt<const MIN: i32, const MAX: i32>(pub f64);
 /// - (missing): unset, `None`
 /// - just `field`: set, `Some(true)`
 /// - explicitly `field true` or `field false`: set, `Some(true)` or `Some(false)`
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(transparent)]
 pub struct Flag(#[knuffel(argument, default = true)] pub bool);
 
 /// `Regex` that implements `PartialEq` by its string form.
@@ -227,4 +230,61 @@ pub fn expand_home_path<T, S: knuffel::traits::ErrorSpan>(
         let base = ctx.get::<BasePath>().unwrap();
         Ok(base.0.join(path))
     }
+}
+
+
+impl<'de> Deserialize<'de> for Percent {
+fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+let s = String::deserialize(deserializer)?;
+s.parse().map_err(de::Error::custom)
+}
+}
+
+impl<'de> Deserialize<'de> for RegexEq {
+fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+let s = String::deserialize(deserializer)?;
+s.parse().map_err(de::Error::custom)
+}
+}
+
+impl<'de, const MIN: i32, const MAX: i32> Deserialize<'de> for FloatOrInt<MIN, MAX> {
+fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+struct FloatOrIntVisitor<const MIN: i32, const MAX: i32>;
+
+impl<const MIN: i32, const MAX: i32> Visitor<'_> for FloatOrIntVisitor<MIN, MAX> {
+type Value = FloatOrInt<MIN, MAX>;
+
+fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+write!(f, "a number between {MIN} and {MAX}")
+}
+
+fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+if (i64::from(MIN)..=i64::from(MAX)).contains(&v) {
+Ok(FloatOrInt(v as f64))
+} else {
+Err(E::custom(format!("value must be between {MIN} and {MAX}")))
+}
+}
+
+fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+let min = u64::try_from(MIN).unwrap_or(0);
+let max = u64::try_from(MAX).unwrap_or(0);
+if MAX >= 0 && (min..=max).contains(&v) {
+Ok(FloatOrInt(v as f64))
+} else {
+Err(E::custom(format!("value must be between {MIN} and {MAX}")))
+}
+}
+
+fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+if (f64::from(MIN)..=f64::from(MAX)).contains(&v) {
+Ok(FloatOrInt(v))
+} else {
+Err(E::custom(format!("value must be between {MIN} and {MAX}")))
+}
+}
+}
+
+deserializer.deserialize_any(FloatOrIntVisitor::<MIN, MAX>)
+}
 }

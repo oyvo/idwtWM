@@ -1,3 +1,5 @@
+use serde::Deserialize;
+
 use crate::utils::MergeWith;
 use crate::FloatOrInt;
 
@@ -8,7 +10,8 @@ pub struct Gestures {
     pub hot_corners: HotCorners,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct GesturesPart {
     #[knuffel(child)]
     pub dnd_edge_view_scroll: Option<DndEdgeViewScrollPart>,
@@ -46,7 +49,8 @@ impl Default for DndEdgeViewScroll {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct DndEdgeViewScrollPart {
     #[knuffel(child, unwrap(argument))]
     pub trigger_width: Option<FloatOrInt<0, 65535>>,
@@ -80,7 +84,8 @@ impl Default for DndEdgeWorkspaceSwitch {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct DndEdgeWorkspaceSwitchPart {
     #[knuffel(child, unwrap(argument))]
     pub trigger_height: Option<FloatOrInt<0, 65535>>,
@@ -97,7 +102,8 @@ impl MergeWith<DndEdgeWorkspaceSwitchPart> for DndEdgeWorkspaceSwitch {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct HotCorners {
     #[knuffel(child)]
     pub off: bool,
@@ -109,4 +115,29 @@ pub struct HotCorners {
     pub bottom_left: bool,
     #[knuffel(child)]
     pub bottom_right: bool,
+}
+
+
+#[cfg(test)]
+mod lua_tests {
+use super::*;
+use crate::lua::eval_lua_config;
+
+#[test]
+fn gestures_from_lua() {
+let src = r#"
+            return {
+                dnd_edge_view_scroll = { trigger_width = 45, delay_ms = 50 },
+                hot_corners = { off = true, top_left = true },
+            }
+        "#;
+let (res, _) = eval_lua_config::<GesturesPart>(None, src);
+let part = res.unwrap();
+let merged = Gestures::from_part(&part);
+assert_eq!(merged.dnd_edge_view_scroll.trigger_width, 45.0);
+assert_eq!(merged.dnd_edge_view_scroll.delay_ms, 50);
+assert_eq!(merged.dnd_edge_view_scroll.max_speed, 1500.0);
+assert!(merged.hot_corners.off);
+assert!(merged.hot_corners.top_left);
+}
 }

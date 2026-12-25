@@ -12,7 +12,8 @@ pub struct Workspace {
     pub layout: Option<WorkspaceLayoutPart>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(transparent)]
 pub struct WorkspaceName(pub String);
 
 #[derive(Debug, Clone, PartialEq)]

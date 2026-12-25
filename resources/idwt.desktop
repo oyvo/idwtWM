@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=idwt
+Comment=A minimal Wayland window manager
+Exec=/usr/local/bin/idwt-session
+Type=Application
+DesktopNames=idwt

@@ -1,0 +1,44 @@
+#!/bin/sh
+
+if [ -n "${MANAGERPID:-}" ] && [ "${SYSTEMD_EXEC_PID:-}" = "$$" ]; then
+    case "$(ps -p "$MANAGERPID" -o cmd=)" in
+    *systemd*--user*)
+        exec /usr/local/bin/idwt --session
+        ;;
+    esac
+fi
+
+if [ -n "$SHELL" ] &&
+   grep -q "$SHELL" /etc/shells &&
+   ! (echo "$SHELL" | grep -q "false") &&
+   ! (echo "$SHELL" | grep -q "nologin"); then
+  if [ "$1" != "-l" ]; then
+    exec "$SHELL" -l -c "exec $0 -l $*"
+  else
+    shift
+  fi
+fi
+
+export XDG_SESSION_TYPE="wayland"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-idwt}"
+
+if hash systemctl >/dev/null 2>&1; then
+    if systemctl --user -q is-active idwt.service; then
+      echo "An idwt session is already running."
+      exit 1
+    fi
+
+    systemctl --user reset-failed
+
+    if hash dbus-update-activation-environment 2>/dev/null; then
+        dbus-update-activation-environment --systemd --all
+    else
+        systemctl --user import-environment
+    fi
+
+    systemctl --user --wait start idwt.service
+    systemctl --user start --job-mode=replace-irreversibly idwt-shutdown.target
+    systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP IDWT_SOCKET
+else
+    exec /usr/local/bin/idwt --session
+fi

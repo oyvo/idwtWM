@@ -2,6 +2,8 @@ use std::ops::{Mul, MulAssign};
 use std::str::FromStr;
 
 use knuffel::errors::DecodeError;
+use serde::de;
+use serde::{Deserialize, Deserializer};
 use miette::{miette, IntoDiagnostic as _};
 use smithay::backend::renderer::Color32F;
 
@@ -83,17 +85,25 @@ impl From<Color> for Color32F {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+fn default_gradient_angle() -> i16 {
+    180
+}
+
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Gradient {
     #[knuffel(property, str)]
     pub from: Color,
     #[knuffel(property, str)]
     pub to: Color,
     #[knuffel(property, default = 180)]
+    #[serde(default = "default_gradient_angle")]
     pub angle: i16,
     #[knuffel(property, default)]
+    #[serde(default)]
     pub relative_to: GradientRelativeTo,
     #[knuffel(property(name = "in"), str, default)]
+    #[serde(rename = "in", alias = "in_", default)]
     pub in_: GradientInterpolation,
 }
 
@@ -109,10 +119,12 @@ impl From<Color> for Gradient {
     }
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum GradientRelativeTo {
     #[default]
     Window,
+    #[serde(alias = "workspace-view")]
     WorkspaceView,
 }
 
@@ -381,7 +393,8 @@ impl MergeWith<ShadowRule> for Shadow {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct ShadowOffset {
     #[knuffel(property, default)]
     pub x: FloatOrInt<-65535, 65535>,
@@ -427,7 +440,8 @@ impl From<WorkspaceShadow> for Shadow {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorkspaceShadowPart {
     #[knuffel(child)]
     pub off: bool,
@@ -526,7 +540,8 @@ impl MergeWith<TabIndicatorPart> for TabIndicator {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct TabIndicatorPart {
     #[knuffel(child)]
     pub off: bool,
@@ -562,13 +577,15 @@ pub struct TabIndicatorPart {
     pub urgent_gradient: Option<Gradient>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct TabIndicatorLength {
     #[knuffel(property)]
     pub total_proportion: Option<f64>,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum TabIndicatorPosition {
     Left,
     Right,
@@ -604,7 +621,8 @@ impl MergeWith<InsertHintPart> for InsertHint {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct InsertHintPart {
     #[knuffel(child)]
     pub off: bool,
@@ -624,20 +642,24 @@ pub struct BlockOutFrom {
     pub kind: BlockOutKind,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum BlockOutTarget {
     Screencast,
+    #[serde(alias = "screen-capture")]
     ScreenCapture,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum BlockOutKind {
     #[default]
     Fill,
     Hide,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct BorderRule {
     #[knuffel(child)]
     pub off: bool,
@@ -659,7 +681,8 @@ pub struct BorderRule {
     pub urgent_gradient: Option<Gradient>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct ShadowRule {
     #[knuffel(child)]
     pub off: bool,
@@ -679,7 +702,8 @@ pub struct ShadowRule {
     pub inactive_color: Option<Color>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct TabIndicatorRule {
     #[knuffel(child)]
     pub active_color: Option<Color>,
@@ -1042,7 +1066,8 @@ impl Default for Blur {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct BlurPart {
     #[knuffel(child)]
     pub off: bool,
@@ -1070,7 +1095,8 @@ impl MergeWith<BlurPart> for Blur {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct BackgroundEffectRule {
     #[knuffel(child, unwrap(argument))]
     pub xray: Option<bool>,
@@ -1114,6 +1140,107 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
 
         if let Some(x) = part.saturation {
             self.saturation = Some(x.0);
+        }
+    }
+}
+
+
+impl<'de> Deserialize<'de> for GradientInterpolation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ColorDe {
+            Str(String),
+            Rgba([u8; 4]),
+        }
+
+        match ColorDe::deserialize(deserializer)? {
+            ColorDe::Str(s) => s.parse().map_err(de::Error::custom),
+            ColorDe::Rgba([r, g, b, a]) => Ok(Self::from_rgba8_unpremul(r, g, b, a)),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CornerRadius {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct CornerRadiusTable {
+            top_left: f32,
+            top_right: f32,
+            bottom_right: f32,
+            bottom_left: f32,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum CornerRadiusDe {
+            Single(f32),
+            Array([f32; 4]),
+            Table(CornerRadiusTable),
+        }
+
+        let rv = match CornerRadiusDe::deserialize(deserializer)? {
+            CornerRadiusDe::Single(r) => Self::from(r),
+            CornerRadiusDe::Array([tl, tr, br, bl]) => Self {
+                top_left: tl,
+                top_right: tr,
+                bottom_right: br,
+                bottom_left: bl,
+            },
+            CornerRadiusDe::Table(t) => Self {
+                top_left: t.top_left,
+                top_right: t.top_right,
+                bottom_right: t.bottom_right,
+                bottom_left: t.bottom_left,
+            },
+        };
+
+        if rv.top_left < 0.
+            || rv.top_right < 0.
+            || rv.bottom_right < 0.
+            || rv.bottom_left < 0.
+        {
+            return Err(de::Error::custom("radius must be >= 0"));
+        }
+
+        Ok(rv)
+    }
+}
+
+impl<'de> Deserialize<'de> for BlockOutFrom {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct BlockOutTable {
+            target: BlockOutTarget,
+            #[serde(default)]
+            kind: BlockOutKind,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum BlockOutDe {
+            Target(BlockOutTarget),
+            Table(BlockOutTable),
+        }
+
+        match BlockOutDe::deserialize(deserializer)? {
+            BlockOutDe::Target(target) => Ok(Self {
+                target,
+                kind: BlockOutKind::default(),
+            }),
+            BlockOutDe::Table(t) => Ok(Self {
+                target: t.target,
+                kind: t.kind,
+            }),
         }
     }
 }

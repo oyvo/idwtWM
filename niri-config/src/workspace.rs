@@ -1,18 +1,39 @@
 use knuffel::errors::DecodeError;
+use serde::de;
+use serde::{Deserialize, Deserializer};
 
 use crate::LayoutPart;
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+fn deserialize_string_or_vec<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(s) => Ok(vec![s]),
+        OneOrMany::Many(v) => Ok(v),
+    }
+}
+
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Workspace {
     #[knuffel(argument)]
     pub name: WorkspaceName,
     #[knuffel(children(name = "open-on-output"), unwrap(argument))]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub open_on_output: Vec<String>,
     #[knuffel(child)]
+    #[serde(default)]
     pub layout: Option<WorkspaceLayoutPart>,
 }
 
-#[derive(serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct WorkspaceName(pub String);
 
@@ -94,5 +115,22 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for WorkspaceName {
                 Ok(Self(String::new()))
             }
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceLayoutPart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let layout = LayoutPart::deserialize(deserializer)?;
+        if layout.empty_workspace_above_first.is_some() {
+            return Err(de::Error::custom(
+                "`empty_workspace_above_first` is not allowed inside `workspace.layout`",
+            ));
+        }
+        if layout.insert_hint.is_some() {
+            return Err(de::Error::custom(
+                "`insert_hint` is not allowed inside `workspace.layout`",
+            ));
+        }
+        Ok(Self(layout))
     }
 }

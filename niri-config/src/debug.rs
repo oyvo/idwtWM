@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use serde::Deserialize;
+
 use crate::utils::{Flag, MergeWith};
 
 #[derive(Debug, Default, PartialEq)]
@@ -29,7 +31,8 @@ pub struct Debug {
     pub nested_show_host_cursor: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct DebugPart {
     #[knuffel(child, unwrap(argument))]
     pub preview_render: Option<PreviewRender>,
@@ -112,8 +115,10 @@ impl MergeWith<DebugPart> for Debug {
     }
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum PreviewRender {
     Screencast,
+    #[serde(alias = "screen-capture")]
     ScreenCapture,
 }

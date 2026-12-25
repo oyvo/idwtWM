@@ -1,5 +1,7 @@
 use knuffel::errors::DecodeError;
 use niri_ipc::{ColumnDisplay, SizeChange};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::appearance::{
     Border, FocusRing, InsertHint, Shadow, TabIndicator, DEFAULT_BACKGROUND_COLOR,
@@ -97,7 +99,16 @@ impl MergeWith<LayoutPart> for Layout {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+fn deserialize_opt_column_display<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ColumnDisplay>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    opt.map(|s| s.parse::<ColumnDisplay>().map_err(de::Error::custom))
+        .transpose()
+}
+
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct LayoutPart {
     #[knuffel(child)]
     pub focus_ring: Option<BorderRule>,
@@ -122,6 +133,7 @@ pub struct LayoutPart {
     #[knuffel(child)]
     pub empty_workspace_above_first: Option<Flag>,
     #[knuffel(child, unwrap(argument, str))]
+    #[serde(default, deserialize_with = "deserialize_opt_column_display")]
     pub default_column_display: Option<ColumnDisplay>,
     #[knuffel(child, unwrap(argument))]
     pub gaps: Option<FloatOrInt<0, 65535>>,
@@ -133,7 +145,8 @@ pub struct LayoutPart {
     pub fullscreen_backdrop_color: Option<Color>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum PresetSize {
     Proportion(#[knuffel(argument)] f64),
     Fixed(#[knuffel(argument)] i32),
@@ -151,7 +164,8 @@ impl From<PresetSize> for SizeChange {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DefaultPresetSize(pub Option<PresetSize>);
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Struts {
     #[knuffel(child, unwrap(argument), default)]
     pub left: FloatOrInt<-65535, 65535>,
@@ -163,7 +177,8 @@ pub struct Struts {
     pub bottom: FloatOrInt<-65535, 65535>,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Default, PartialEq, Eq, Clone, Copy)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
 pub enum CenterFocusedColumn {
     /// Focusing a column will not center the column.
     #[default]
@@ -172,6 +187,7 @@ pub enum CenterFocusedColumn {
     Always,
     /// Focusing a column will center it if it doesn't fit on the screen together with the
     /// previously focused column.
+    #[serde(alias = "on-overflow")]
     OnOverflow,
 }
 
@@ -199,5 +215,66 @@ where
         } else {
             Ok(Self(None))
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for DefaultPresetSize {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DefaultPresetSizeVisitor;
+
+        impl<'de> Visitor<'de> for DefaultPresetSizeVisitor {
+            type Value = DefaultPresetSize;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("false, {}, { proportion = ... }, or { fixed = ... }")
+            }
+
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                if !v {
+                    Ok(DefaultPresetSize(None))
+                } else {
+                    Err(E::custom("expected false, {}, or a preset size table"))
+                }
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(DefaultPresetSize(None))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(DefaultPresetSize(None))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                    Ok(DefaultPresetSize(None))
+                } else {
+                    Err(de::Error::custom(
+                        "expected empty table {}, { proportion = ... }, or { fixed = ... }",
+                    ))
+                }
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let Some(key) = map.next_key::<String>()? else {
+                    return Ok(DefaultPresetSize(None));
+                };
+                let size = match key.as_str() {
+                    "proportion" => PresetSize::Proportion(map.next_value()?),
+                    "fixed" => PresetSize::Fixed(map.next_value()?),
+                    other => {
+                        return Err(de::Error::unknown_field(other, &["proportion", "fixed"]));
+                    }
+                };
+                if let Some(extra) = map.next_key::<String>()? {
+                    return Err(de::Error::custom(format!(
+                        "unexpected extra field `{extra}` in default_column_width"
+                    )));
+                }
+                Ok(DefaultPresetSize(Some(size)))
+            }
+        }
+
+        deserializer.deserialize_any(DefaultPresetSizeVisitor)
     }
 }

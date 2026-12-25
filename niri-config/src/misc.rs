@@ -1,3 +1,8 @@
+use std::collections::BTreeMap;
+
+use serde::de;
+use serde::{Deserialize, Deserializer};
+
 use crate::appearance::{Color, WorkspaceShadow, WorkspaceShadowPart, DEFAULT_BACKDROP_COLOR};
 use crate::utils::{Flag, MergeWith};
 use crate::FloatOrInt;
@@ -8,7 +13,8 @@ pub struct SpawnAtStartup {
     pub command: Vec<String>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(transparent)]
 pub struct SpawnShAtStartup {
     #[knuffel(argument)]
     pub command: String,
@@ -33,7 +39,8 @@ impl Default for Cursor {
     }
 }
 
-#[derive(knuffel::Decode, Debug, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct CursorPart {
     #[knuffel(child, unwrap(argument))]
     pub xcursor_theme: Option<String>,
@@ -70,7 +77,8 @@ pub struct HotkeyOverlay {
     pub hide_not_bound: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct HotkeyOverlayPart {
     #[knuffel(child)]
     pub skip_at_startup: Option<Flag>,
@@ -89,7 +97,8 @@ pub struct ConfigNotification {
     pub disable_failed: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct ConfigNotificationPart {
     #[knuffel(child)]
     pub disable_failed: Option<Flag>,
@@ -106,7 +115,8 @@ pub struct Clipboard {
     pub disable_primary: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct ClipboardPart {
     #[knuffel(child)]
     pub disable_primary: Option<Flag>,
@@ -135,7 +145,8 @@ impl Default for Overview {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, Copy, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct OverviewPart {
     #[knuffel(child, unwrap(argument))]
     pub zoom: Option<FloatOrInt<0, 1>>,
@@ -178,7 +189,8 @@ impl Default for XwaylandSatellite {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct XwaylandSatellitePart {
     #[knuffel(child)]
     pub off: bool,
@@ -196,5 +208,72 @@ impl MergeWith<XwaylandSatellitePart> for XwaylandSatellite {
         }
 
         merge_clone!((self, part), path);
+    }
+}
+
+
+impl<'de> Deserialize<'de> for SpawnAtStartup {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SpawnDe {
+            Single(String),
+            Args(Vec<String>),
+        }
+
+        let command = match SpawnDe::deserialize(deserializer)? {
+            SpawnDe::Single(cmd) => vec![cmd],
+            SpawnDe::Args(args) => args,
+        };
+        if command.is_empty() {
+            return Err(de::Error::custom("spawn_at_startup command cannot be empty"));
+        }
+        Ok(Self { command })
+    }
+}
+
+impl<'de> Deserialize<'de> for ScreenshotPath {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum PathOrBool {
+            Path(String),
+            Bool(bool),
+        }
+
+        match Option::<PathOrBool>::deserialize(deserializer)? {
+            None | Some(PathOrBool::Bool(false)) => Ok(Self(None)),
+            Some(PathOrBool::Path(p)) => Ok(Self(Some(p))),
+            Some(PathOrBool::Bool(true)) => Err(de::Error::custom(
+                "screenshot_path must be a path string or false to disable",
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Environment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum EnvValDe {
+            Set(String),
+            Bool(bool),
+        }
+
+        let map = BTreeMap::<String, Option<EnvValDe>>::deserialize(deserializer)?;
+        let mut vars = Vec::with_capacity(map.len());
+        for (name, val) in map {
+            let value = match val {
+                None | Some(EnvValDe::Bool(false)) => None,
+                Some(EnvValDe::Set(s)) => Some(s),
+                Some(EnvValDe::Bool(true)) => {
+                    return Err(de::Error::custom(format!(
+                        "environment variable `{name}` must be a string value or false to unset"
+                    )));
+                }
+            };
+            vars.push(EnvironmentVariable { name, value });
+        }
+        Ok(Self(vars))
     }
 }

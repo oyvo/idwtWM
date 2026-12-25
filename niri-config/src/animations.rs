@@ -1,6 +1,10 @@
 use std::cell::RefCell;
 use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
+
+use serde::de;
+use serde::{Deserialize, Deserializer};
 
 use knuffel::ast::SpannedNode;
 use knuffel::errors::DecodeError;
@@ -46,7 +50,8 @@ impl Default for Animations {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct AnimationsPart {
     #[knuffel(child)]
     pub off: bool,
@@ -907,3 +912,229 @@ where
         })
     }
 }
+
+
+impl<'de> Deserialize<'de> for SpringParams {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SpringRaw {
+            damping_ratio: f64,
+            stiffness: u32,
+            epsilon: f64,
+        }
+
+        let raw = SpringRaw::deserialize(deserializer)?;
+        if !(0.1..=10.).contains(&raw.damping_ratio) {
+            return Err(de::Error::custom(
+                "damping_ratio must be between 0.1 and 10.0",
+            ));
+        }
+        if raw.stiffness < 1 {
+            return Err(de::Error::custom("stiffness must be >= 1"));
+        }
+        if !(0.00001..=0.1).contains(&raw.epsilon) {
+            return Err(de::Error::custom(
+                "epsilon must be between 0.00001 and 0.1",
+            ));
+        }
+
+        Ok(Self {
+            damping_ratio: raw.damping_ratio,
+            stiffness: raw.stiffness,
+            epsilon: raw.epsilon,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Curve {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct CubicBezierTable {
+            cubic_bezier: [f64; 4],
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum CurveDe {
+            Named(String),
+            BezierArray([f64; 4]),
+            BezierTable(CubicBezierTable),
+        }
+
+        let validate_bezier = |[x1, y1, x2, y2]: [f64; 4]| -> Result<Curve, D::Error> {
+            if !(0.0..=1.0).contains(&x1) {
+                return Err(de::Error::custom(
+                    "cubic_bezier x1 must be between 0 and 1",
+                ));
+            }
+            if !(0.0..=1.0).contains(&x2) {
+                return Err(de::Error::custom(
+                    "cubic_bezier x2 must be between 0 and 1",
+                ));
+            }
+            Ok(Curve::CubicBezier(x1, y1, x2, y2))
+        };
+
+        match CurveDe::deserialize(deserializer)? {
+            CurveDe::Named(name) => match name.as_str() {
+                "linear" => Ok(Curve::Linear),
+                "ease-out-quad" | "ease_out_quad" => Ok(Curve::EaseOutQuad),
+                "ease-out-cubic" | "ease_out_cubic" => Ok(Curve::EaseOutCubic),
+                "ease-out-expo" | "ease_out_expo" => Ok(Curve::EaseOutExpo),
+                other => Err(de::Error::custom(format!(
+                    "unexpected animation curve `{other}`; expected linear, ease-out-quad, ease-out-cubic, ease-out-expo, or cubic_bezier"
+                ))),
+            },
+            CurveDe::BezierArray(pts) => validate_bezier(pts),
+            CurveDe::BezierTable(t) => validate_bezier(t.cubic_bezier),
+        }
+    }
+}
+
+impl Animation {
+    fn deserialize_with_default<'de, D: Deserializer<'de>>(
+        deserializer: D,
+        default: Self,
+        allow_custom_shader: bool,
+    ) -> Result<(Self, Option<String>), D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ShaderPath {
+            path: PathBuf,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum CustomShaderDe {
+            Inline(String),
+            Path(ShaderPath),
+        }
+
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct AnimTable {
+            off: bool,
+            spring: Option<SpringParams>,
+            duration_ms: Option<u32>,
+            curve: Option<Curve>,
+            custom_shader: Option<CustomShaderDe>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum AnimDe {
+            Enabled(bool),
+            Table(AnimTable),
+        }
+
+        let table = match AnimDe::deserialize(deserializer)? {
+            AnimDe::Enabled(enabled) => {
+                return Ok((
+                    Self {
+                        off: !enabled,
+                        kind: default.kind,
+                    },
+                    None,
+                ));
+            }
+            AnimDe::Table(t) => t,
+        };
+
+        if !allow_custom_shader && table.custom_shader.is_some() {
+            return Err(de::Error::custom(
+                "custom_shader is not supported for this animation",
+            ));
+        }
+
+        let has_easing = table.duration_ms.is_some() || table.curve.is_some();
+        if table.spring.is_some() && has_easing {
+            return Err(de::Error::custom(
+                "cannot set both spring and easing parameters at once",
+            ));
+        }
+
+        let custom_shader = match table.custom_shader {
+            None => None,
+            Some(CustomShaderDe::Inline(src)) => Some(src),
+            Some(CustomShaderDe::Path(ShaderPath { path })) => {
+                let resolved = crate::lua::resolve_and_track_path(&path)
+                    .map_err(de::Error::custom)?;
+                let text = fs::read_to_string(&resolved).map_err(|err| {
+                    de::Error::custom(format!(
+                        "failed to read custom shader from {resolved:?}: {err}"
+                    ))
+                })?;
+                Some(text)
+            }
+        };
+
+        let kind = if let Some(spring) = table.spring {
+            Kind::Spring(spring)
+        } else if !has_easing {
+            default.kind
+        } else {
+            let fallback = match default.kind {
+                Kind::Easing(e) => e,
+                Kind::Spring(_) => EasingParams {
+                    duration_ms: 250,
+                    curve: Curve::EaseOutCubic,
+                },
+            };
+            Kind::Easing(EasingParams {
+                duration_ms: table.duration_ms.unwrap_or(fallback.duration_ms),
+                curve: table.curve.unwrap_or(fallback.curve),
+            })
+        };
+
+        Ok((Self { off: table.off, kind }, custom_shader))
+    }
+}
+
+macro_rules! impl_simple_anim_deserialize {
+    ($($ty:ident),+ $(,)?) => {
+        $(
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    let (anim, _) = Animation::deserialize_with_default(
+                        deserializer,
+                        Self::default().0,
+                        false,
+                    )?;
+                    Ok(Self(anim))
+                }
+            }
+        )+
+    };
+}
+
+macro_rules! impl_shader_anim_deserialize {
+    ($($ty:ident),+ $(,)?) => {
+        $(
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    let (anim, custom_shader) = Animation::deserialize_with_default(
+                        deserializer,
+                        Self::default().anim,
+                        true,
+                    )?;
+                    Ok(Self { anim, custom_shader })
+                }
+            }
+        )+
+    };
+}
+
+impl_simple_anim_deserialize!(
+    WorkspaceSwitchAnim,
+    HorizontalViewMovementAnim,
+    WindowMovementAnim,
+    ConfigNotificationOpenCloseAnim,
+    ExitConfirmationOpenCloseAnim,
+    ScreenshotUiOpenAnim,
+    OverviewOpenCloseAnim,
+    RecentWindowsCloseAnim,
+);
+
+impl_shader_anim_deserialize!(WindowOpenAnim, WindowCloseAnim, WindowResizeAnim);

@@ -1,11 +1,7 @@
-use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::str::FromStr;
 
-use knuffel::errors::DecodeError;
-use knuffel::DecodeScalar;
 use miette::miette;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -13,8 +9,8 @@ use smithay::input::keyboard::{keysyms, Keysym, XkbConfig};
 use smithay::reexports::input;
 
 use crate::binds::Modifiers;
-use crate::utils::{expand_home_path, Flag, MergeWith, Percent};
-use crate::{FloatOrInt, Includes};
+use crate::utils::{Flag, MergeWith, Percent};
+use crate::FloatOrInt;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Input {
@@ -33,36 +29,23 @@ pub struct Input {
     pub mod_key_nested: Option<ModKey>,
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[derive(Deserialize, Debug, Default, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputPart {
-    #[knuffel(child)]
     pub keyboard: Option<KeyboardPart>,
-    #[knuffel(child)]
     pub touchpad: Option<Touchpad>,
-    #[knuffel(child)]
     pub mouse: Option<Mouse>,
-    #[knuffel(child)]
     pub trackpoint: Option<Trackpoint>,
-    #[knuffel(child)]
     pub trackball: Option<Trackball>,
-    #[knuffel(child)]
     pub tablet: Option<Tablet>,
-    #[knuffel(child)]
     pub touch: Option<Touch>,
-    #[knuffel(child)]
     pub disable_power_key_handling: Option<Flag>,
-    #[knuffel(child)]
     #[serde(default, deserialize_with = "deserialize_opt_warp_mouse_to_focus")]
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
-    #[knuffel(child)]
     #[serde(default, deserialize_with = "deserialize_opt_focus_follows_mouse")]
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
-    #[knuffel(child)]
     pub workspace_auto_back_and_forth: Option<Flag>,
-    #[knuffel(child, unwrap(argument, str))]
     pub mod_key: Option<ModKey>,
-    #[knuffel(child, unwrap(argument, str))]
     pub mod_key_nested: Option<ModKey>,
 }
 
@@ -117,18 +100,13 @@ impl Default for Keyboard {
     }
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeyboardPart {
-    #[knuffel(child)]
     pub xkb: Option<Xkb>,
-    #[knuffel(child, unwrap(argument))]
     pub repeat_delay: Option<u16>,
-    #[knuffel(child, unwrap(argument))]
     pub repeat_rate: Option<u8>,
-    #[knuffel(child, unwrap(argument))]
     pub track_layout: Option<TrackLayout>,
-    #[knuffel(child)]
     pub numlock: Option<Flag>,
 }
 
@@ -139,20 +117,14 @@ impl MergeWith<KeyboardPart> for Keyboard {
     }
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq, Eq, Clone)]
+#[derive(Deserialize, Debug, Default, PartialEq, Eq, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Xkb {
-    #[knuffel(child, unwrap(argument), default)]
     pub rules: String,
-    #[knuffel(child, unwrap(argument), default)]
     pub model: String,
-    #[knuffel(child, unwrap(argument), default)]
     pub layout: String,
-    #[knuffel(child, unwrap(argument), default)]
     pub variant: String,
-    #[knuffel(child, unwrap(argument))]
     pub options: Option<String>,
-    #[knuffel(child, unwrap(argument))]
     pub file: Option<XkbFile>,
 }
 
@@ -171,7 +143,7 @@ impl Xkb {
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub struct XkbFile(pub Option<String>);
 
-#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackLayout {
     /// The layout change is global.
@@ -181,13 +153,10 @@ pub enum TrackLayout {
     Window,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct ScrollFactor {
-    #[knuffel(argument)]
     pub base: Option<FloatOrInt<0, 100>>,
-    #[knuffel(property)]
     pub horizontal: Option<FloatOrInt<-100, 100>>,
-    #[knuffel(property)]
     pub vertical: Option<FloatOrInt<-100, 100>>,
 }
 
@@ -200,117 +169,70 @@ impl ScrollFactor {
     }
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Touchpad {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child)]
     pub tap: bool,
-    #[knuffel(child)]
     pub dwt: bool,
-    #[knuffel(child)]
     pub dwtp: bool,
-    #[knuffel(child, unwrap(argument))]
     pub drag: Option<bool>,
-    #[knuffel(child)]
     pub drag_lock: bool,
-    #[knuffel(child)]
     pub natural_scroll: bool,
-    #[knuffel(child, unwrap(argument, str))]
     pub click_method: Option<ClickMethod>,
-    #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
     pub accel_profile: Option<AccelProfile>,
-    #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
-    #[knuffel(child, unwrap(argument))]
     pub scroll_button: Option<u32>,
-    #[knuffel(child)]
     pub scroll_button_lock: bool,
-    #[knuffel(child, unwrap(argument, str))]
     pub tap_button_map: Option<TapButtonMap>,
-    #[knuffel(child)]
     pub left_handed: bool,
-    #[knuffel(child)]
     pub disabled_on_external_mouse: bool,
-    #[knuffel(child)]
     pub middle_emulation: bool,
-    #[knuffel(child)]
     pub scroll_factor: Option<ScrollFactor>,
-    #[knuffel(child, unwrap(argument))]
     pub pinch_sensitivity: Option<FloatOrInt<0, 100>>,
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Mouse {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child)]
     pub natural_scroll: bool,
-    #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
     pub accel_profile: Option<AccelProfile>,
-    #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
-    #[knuffel(child, unwrap(argument))]
     pub scroll_button: Option<u32>,
-    #[knuffel(child)]
     pub scroll_button_lock: bool,
-    #[knuffel(child)]
     pub left_handed: bool,
-    #[knuffel(child)]
     pub middle_emulation: bool,
-    #[knuffel(child)]
     pub scroll_factor: Option<ScrollFactor>,
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Trackpoint {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child)]
     pub natural_scroll: bool,
-    #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
     pub accel_profile: Option<AccelProfile>,
-    #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
-    #[knuffel(child, unwrap(argument))]
     pub scroll_button: Option<u32>,
-    #[knuffel(child)]
     pub scroll_button_lock: bool,
-    #[knuffel(child)]
     pub left_handed: bool,
-    #[knuffel(child)]
     pub middle_emulation: bool,
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Trackball {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child)]
     pub natural_scroll: bool,
-    #[knuffel(child, unwrap(argument), default)]
     pub accel_speed: FloatOrInt<-1, 1>,
-    #[knuffel(child, unwrap(argument, str))]
     pub accel_profile: Option<AccelProfile>,
-    #[knuffel(child, unwrap(argument, str))]
     pub scroll_method: Option<ScrollMethod>,
-    #[knuffel(child, unwrap(argument))]
     pub scroll_button: Option<u32>,
-    #[knuffel(child)]
     pub scroll_button_lock: bool,
-    #[knuffel(child)]
     pub left_handed: bool,
-    #[knuffel(child)]
     pub middle_emulation: bool,
 }
 
@@ -378,45 +300,33 @@ impl From<TapButtonMap> for input::TapButtonMap {
     }
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tablet {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child, unwrap(arguments))]
     pub calibration_matrix: Option<Vec<f32>>,
-    #[knuffel(child, unwrap(argument))]
     pub map_to_output: Option<String>,
-    #[knuffel(child)]
     pub map_to_focused_output: bool,
-    #[knuffel(child)]
     pub map_to_focused_window: bool,
-    #[knuffel(child)]
     pub left_handed: bool,
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Touch {
-    #[knuffel(child)]
     pub off: bool,
-    #[knuffel(child, unwrap(arguments))]
     pub calibration_matrix: Option<Vec<f32>>,
-    #[knuffel(child, unwrap(argument))]
     pub map_to_output: Option<String>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FocusFollowsMouse {
-    #[knuffel(property)]
     pub outputs_only: Option<bool>,
-    #[knuffel(property, str)]
     pub max_scroll_amount: Option<Percent>,
 }
 
-#[derive(knuffel::Decode, Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct WarpMouseToFocus {
-    #[knuffel(property, str)]
     pub mode: Option<WarpMouseToFocusMode>,
 }
 
@@ -553,50 +463,6 @@ impl FromStr for TapButtonMap {
         }
     }
 }
-
-impl<S> DecodeScalar<S> for XkbFile
-where
-    S: knuffel::traits::ErrorSpan,
-{
-    fn type_check(
-        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) {
-        if let Some(type_name) = &type_name {
-            ctx.emit_error(DecodeError::unexpected(
-                type_name,
-                "type name",
-                "no type name expected for this node",
-            ));
-        }
-    }
-
-    fn raw_decode(
-        value: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<Self, DecodeError<S>> {
-        let path = PathBuf::raw_decode(value, ctx)?;
-        match expand_home_path(path, value, ctx) {
-            Ok(p) => {
-                let includes = ctx.get::<Rc<RefCell<Includes>>>().unwrap();
-                includes.borrow_mut().0.push(p.to_path_buf());
-
-                match fs::read_to_string(&p) {
-                    Ok(c) => Ok(Self(Some(c))),
-                    Err(e) => {
-                        warn!("failed to read xkb file from {p:?}: {e}");
-                        Ok(Self(None))
-                    }
-                }
-            }
-            Err(e) => {
-                warn!("failed to expand xkb file path: {:?}", e);
-                Ok(Self(None))
-            }
-        }
-    }
-}
-
 
 fn deserialize_opt_focus_follows_mouse<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -859,10 +725,8 @@ mod tests {
 
     #[track_caller]
     fn do_parse(text: &str) -> Input {
-        let part = knuffel::parse("test.kdl", text)
-            .map_err(miette::Report::new)
-            .unwrap();
-        Input::from_part(&part)
+        let (res, _) = crate::lua::eval_lua_config::<InputPart>(None, text);
+        Input::from_part(&res.unwrap())
     }
 
     #[test]
@@ -919,11 +783,9 @@ mod tests {
         // Test combined scroll-factor syntax
         let parsed = do_parse(
             r#"
-            mouse {
-                scroll-factor 2.0
-            }
-            touchpad {
-                scroll-factor 1.5
+            return {
+                mouse = { scroll_factor = 2.0 },
+                touchpad = { scroll_factor = 1.5 },
             }
             "#,
         );
@@ -961,11 +823,9 @@ mod tests {
         // Test split horizontal/vertical syntax
         let parsed = do_parse(
             r#"
-            mouse {
-                scroll-factor horizontal=2.0 vertical=-1.0
-            }
-            touchpad {
-                scroll-factor horizontal=-1.5 vertical=0.5
+            return {
+                mouse = { scroll_factor = { horizontal = 2.0, vertical = -1.0 } },
+                touchpad = { scroll_factor = { horizontal = -1.5, vertical = 0.5 } },
             }
             "#,
         );
@@ -1011,11 +871,9 @@ mod tests {
         // Test partial specification (only one axis)
         let parsed = do_parse(
             r#"
-            mouse {
-                scroll-factor horizontal=2.0
-            }
-            touchpad {
-                scroll-factor vertical=-1.5
+            return {
+                mouse = { scroll_factor = { horizontal = 2.0 } },
+                touchpad = { scroll_factor = { vertical = -1.5 } },
             }
             "#,
         );
@@ -1053,11 +911,9 @@ mod tests {
         // Test mixed base + override syntax
         let parsed = do_parse(
             r#"
-            mouse {
-                scroll-factor 2 vertical=-1
-            }
-            touchpad {
-                scroll-factor 1.5 horizontal=3
+            return {
+                mouse = { scroll_factor = { base = 2, vertical = -1 } },
+                touchpad = { scroll_factor = { base = 1.5, horizontal = 3 } },
             }
             "#,
         );

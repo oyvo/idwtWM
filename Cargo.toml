@@ -176,10 +176,6 @@ strip = "symbols"
 overflow-checks = false
 lto = "thin"
 
-[profile.release.package.niri-config]
-# knuffel with chomsky generates a metric ton of debuginfo.
-debug = false
-
 [profile.dev.package]
 insta.opt-level = 3
 similar.opt-level = 3

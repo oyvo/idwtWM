@@ -4,7 +4,6 @@ use std::time::Duration;
 use bitflags::bitflags;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use knuffel::errors::DecodeError;
 use miette::miette;
 use niri_ipc::{
     ColumnDisplay, LayoutSwitchTarget, PositionChange, SizeChange, WorkspaceReferenceArg,
@@ -16,7 +15,7 @@ use tracing::warn;
 
 use crate::input::ModKey;
 use crate::recent_windows::{MruDirection, MruFilter, MruScope};
-use crate::utils::{expect_only_children, MergeWith};
+use crate::utils::MergeWith;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Binds(pub Vec<Bind>);
@@ -206,16 +205,12 @@ bitflags! {
     }
 }
 
-#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SwitchBinds {
-    #[knuffel(child)]
     pub lid_open: Option<SwitchAction>,
-    #[knuffel(child)]
     pub lid_close: Option<SwitchAction>,
-    #[knuffel(child)]
     pub tablet_mode_on: Option<SwitchAction>,
-    #[knuffel(child)]
     pub tablet_mode_off: Option<SwitchAction>,
 }
 
@@ -231,19 +226,17 @@ impl MergeWith<SwitchBinds> for SwitchBinds {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SwitchAction {
-    #[knuffel(child, unwrap(arguments))]
     pub spawn: Vec<String>,
 }
 
 // Remember to add new actions to the CLI enum too.
-#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    Quit(#[knuffel(property(name = "skip-confirmation"), default)] bool),
-    ChangeVt(#[knuffel(argument)] u8),
+    Quit(bool),
+    ChangeVt(u8),
     Suspend,
-    #[knuffel(skip)]
     PowerKeySuspend,
     PowerOffMonitors,
     PowerOnMonitors,
@@ -251,38 +244,34 @@ pub enum Action {
     DebugToggleOpaqueRegions,
     DebugToggleDamage,
     ToggleTouchpad,
-    Spawn(#[knuffel(arguments)] Vec<String>),
-    SpawnSh(#[knuffel(argument)] String),
-    DoScreenTransition(#[knuffel(property(name = "delay-ms"))] Option<u16>),
-    #[knuffel(skip)]
+    Spawn(Vec<String>),
+    SpawnSh(String),
+    DoScreenTransition(Option<u16>),
     ConfirmScreenshot {
         write_to_disk: bool,
     },
-    #[knuffel(skip)]
     CancelScreenshot,
-    #[knuffel(skip)]
     ScreenshotTogglePointer,
     Screenshot(
-        #[knuffel(property(name = "show-pointer"), default = true)] bool,
-        #[knuffel(property(name = "send-notification"), default = true)] bool,
-        // Path; not settable from knuffel
+        bool,
+        bool,
+        // Path; set via IPC only
         Option<String>,
     ),
     ScreenshotScreen(
-        #[knuffel(property(name = "write-to-disk"), default = true)] bool,
-        #[knuffel(property(name = "show-pointer"), default = true)] bool,
-        #[knuffel(property(name = "send-notification"), default = true)] bool,
-        // Path; not settable from knuffel
+        bool,
+        bool,
+        bool,
+        // Path; set via IPC only
         Option<String>,
     ),
     ScreenshotWindow(
-        #[knuffel(property(name = "write-to-disk"), default = true)] bool,
-        #[knuffel(property(name = "show-pointer"), default = false)] bool,
-        #[knuffel(property(name = "send-notification"), default = true)] bool,
-        // Path; not settable from knuffel
+        bool,
+        bool,
+        bool,
+        // Path; set via IPC only
         Option<String>,
     ),
-    #[knuffel(skip)]
     ScreenshotWindowById {
         id: u64,
         write_to_disk: bool,
@@ -292,52 +281,40 @@ pub enum Action {
     },
     ToggleKeyboardShortcutsInhibit,
     CloseWindow,
-    #[knuffel(skip)]
     CloseWindowById(u64),
     FullscreenWindow,
-    #[knuffel(skip)]
     FullscreenWindowById(u64),
     ToggleWindowedFullscreen,
-    #[knuffel(skip)]
     ToggleWindowedFullscreenById(u64),
     SetWindowFullscreen,
-    #[knuffel(skip)]
     SetWindowFullscreenById(u64),
     UnsetWindowFullscreen,
-    #[knuffel(skip)]
     UnsetWindowFullscreenById(u64),
     SetWindowMaximizedToEdges,
-    #[knuffel(skip)]
     SetWindowMaximizedToEdgesById(u64),
     UnsetWindowMaximizedToEdges,
-    #[knuffel(skip)]
     UnsetWindowMaximizedToEdgesById(u64),
     SetWindowedFullscreen,
-    #[knuffel(skip)]
     SetWindowedFullscreenById(u64),
     UnsetWindowedFullscreen,
-    #[knuffel(skip)]
     UnsetWindowedFullscreenById(u64),
-    #[knuffel(skip)]
     FocusWindow(u64),
-    FocusWindowInColumn(#[knuffel(argument)] u8),
+    FocusWindowInColumn(u8),
     FocusWindowPrevious(
-        #[knuffel(property(name = "scope"), default)] MruScope,
-        #[knuffel(property(name = "filter"), default)] MruFilter,
+        MruScope,
+        MruFilter,
     ),
     FocusPanelNext,
     FocusPanelPrevious,
     FocusColumnLeft,
-    #[knuffel(skip)]
     FocusColumnLeftUnderMouse,
     FocusColumnRight,
-    #[knuffel(skip)]
     FocusColumnRightUnderMouse,
     FocusColumnFirst,
     FocusColumnLast,
     FocusColumnRightOrFirst,
     FocusColumnLeftOrLast,
-    FocusColumn(#[knuffel(argument)] usize),
+    FocusColumn(usize),
     FocusWindowOrMonitorUp,
     FocusWindowOrMonitorDown,
     FocusColumnOrMonitorLeft,
@@ -354,120 +331,109 @@ pub enum Action {
     FocusWindowBottom,
     FocusWindowDownOrTop,
     FocusWindowUpOrBottom,
-    MoveColumnLeft(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveColumnRight(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveColumnToFirst(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveColumnToLast(#[knuffel(property(name = "focus"), default = true)] bool),
+    MoveColumnLeft(bool),
+    MoveColumnRight(bool),
+    MoveColumnToFirst(bool),
+    MoveColumnToLast(bool),
     MoveColumnLeftOrToMonitorLeft,
     MoveColumnRightOrToMonitorRight,
     MoveColumnToIndex(
-        #[knuffel(argument)] usize,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        usize,
+        bool,
     ),
-    MoveWindowDown(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveWindowUp(#[knuffel(property(name = "focus"), default = true)] bool),
+    MoveWindowDown(bool),
+    MoveWindowUp(bool),
     MoveWindowDownOrToWorkspaceDown,
     MoveWindowUpOrToWorkspaceUp,
     ConsumeOrExpelWindowLeft,
-    #[knuffel(skip)]
     ConsumeOrExpelWindowLeftById(u64),
     ConsumeOrExpelWindowRight,
-    #[knuffel(skip)]
     ConsumeOrExpelWindowRightById(u64),
     ConsumeWindowIntoColumn,
     ExpelWindowFromColumn,
-    SwapWindowLeft(#[knuffel(property(name = "focus"), default = true)] bool),
-    SwapWindowRight(#[knuffel(property(name = "focus"), default = true)] bool),
+    SwapWindowLeft(bool),
+    SwapWindowRight(bool),
     ToggleColumnTabbedDisplay,
-    SetColumnDisplay(#[knuffel(argument, str)] ColumnDisplay),
+    SetColumnDisplay(ColumnDisplay),
     CenterColumn,
     CenterWindow,
-    #[knuffel(skip)]
     CenterWindowById(u64),
     CenterVisibleColumns,
-    FocusWorkspaceDown(#[knuffel(property(name = "skip-animation"), default)] bool),
-    #[knuffel(skip)]
+    FocusWorkspaceDown(bool),
     FocusWorkspaceDownUnderMouse,
-    FocusWorkspaceUp(#[knuffel(property(name = "skip-animation"), default)] bool),
-    #[knuffel(skip)]
+    FocusWorkspaceUp(bool),
     FocusWorkspaceUpUnderMouse,
     FocusWorkspace(
-        #[knuffel(argument)] WorkspaceReference,
-        #[knuffel(property(name = "skip-animation"), default)] bool,
+        WorkspaceReference,
+        bool,
     ),
-    FocusWorkspacePrevious(#[knuffel(property(name = "skip-animation"), default)] bool),
-    MoveWindowToWorkspaceDown(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveWindowToWorkspaceUp(#[knuffel(property(name = "focus"), default = true)] bool),
+    FocusWorkspacePrevious(bool),
+    MoveWindowToWorkspaceDown(bool),
+    MoveWindowToWorkspaceUp(bool),
     MoveWindowToWorkspace(
-        #[knuffel(argument)] WorkspaceReference,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        WorkspaceReference,
+        bool,
     ),
-    #[knuffel(skip)]
     MoveWindowToWorkspaceById {
         window_id: u64,
         reference: WorkspaceReference,
         focus: bool,
     },
     MoveWindowToNewWorkspaceBelow(
-        #[knuffel(argument)] Option<WorkspaceReference>,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        Option<WorkspaceReference>,
+        bool,
     ),
     MoveWindowToNewWorkspaceAbove(
-        #[knuffel(argument)] Option<WorkspaceReference>,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        Option<WorkspaceReference>,
+        bool,
     ),
     MoveColumnToNewWorkspaceBelow(
-        #[knuffel(argument)] Option<WorkspaceReference>,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        Option<WorkspaceReference>,
+        bool,
     ),
     MoveColumnToNewWorkspaceAbove(
-        #[knuffel(argument)] Option<WorkspaceReference>,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        Option<WorkspaceReference>,
+        bool,
     ),
-    MoveColumnToWorkspaceDown(#[knuffel(property(name = "focus"), default = true)] bool),
-    MoveColumnToWorkspaceUp(#[knuffel(property(name = "focus"), default = true)] bool),
+    MoveColumnToWorkspaceDown(bool),
+    MoveColumnToWorkspaceUp(bool),
     MoveColumnToWorkspace(
-        #[knuffel(argument)] WorkspaceReference,
-        #[knuffel(property(name = "focus"), default = true)] bool,
+        WorkspaceReference,
+        bool,
     ),
     MoveWorkspaceDown,
     MoveWorkspaceUp,
-    MoveWorkspaceToIndex(#[knuffel(argument)] usize),
-    #[knuffel(skip)]
+    MoveWorkspaceToIndex(usize),
     MoveWorkspaceToIndexByRef {
         new_idx: usize,
         reference: WorkspaceReference,
     },
-    #[knuffel(skip)]
     MoveWorkspaceToMonitorByRef {
         output_name: String,
         reference: WorkspaceReference,
     },
-    MoveWorkspaceToMonitor(#[knuffel(argument)] String),
-    SetWorkspaceName(#[knuffel(argument)] String),
-    #[knuffel(skip)]
+    MoveWorkspaceToMonitor(String),
+    SetWorkspaceName(String),
     SetWorkspaceNameByRef {
         name: String,
         reference: WorkspaceReference,
     },
     UnsetWorkspaceName,
-    #[knuffel(skip)]
-    UnsetWorkSpaceNameByRef(#[knuffel(argument)] WorkspaceReference),
+    UnsetWorkSpaceNameByRef(WorkspaceReference),
     FocusMonitorLeft,
     FocusMonitorRight,
     FocusMonitorDown,
     FocusMonitorUp,
     FocusMonitorPrevious,
     FocusMonitorNext,
-    FocusMonitor(#[knuffel(argument)] String),
+    FocusMonitor(String),
     MoveWindowToMonitorLeft,
     MoveWindowToMonitorRight,
     MoveWindowToMonitorDown,
     MoveWindowToMonitorUp,
     MoveWindowToMonitorPrevious,
     MoveWindowToMonitorNext,
-    MoveWindowToMonitor(#[knuffel(argument)] String),
-    #[knuffel(skip)]
+    MoveWindowToMonitor(String),
     MoveWindowToMonitorById {
         id: u64,
         output: String,
@@ -478,43 +444,35 @@ pub enum Action {
     MoveColumnToMonitorUp,
     MoveColumnToMonitorPrevious,
     MoveColumnToMonitorNext,
-    MoveColumnToMonitor(#[knuffel(argument)] String),
-    SetWindowWidth(#[knuffel(argument, str)] SizeChange),
-    #[knuffel(skip)]
+    MoveColumnToMonitor(String),
+    SetWindowWidth(SizeChange),
     SetWindowWidthById {
         id: u64,
         change: SizeChange,
     },
-    SetWindowHeight(#[knuffel(argument, str)] SizeChange),
-    #[knuffel(skip)]
+    SetWindowHeight(SizeChange),
     SetWindowHeightById {
         id: u64,
         change: SizeChange,
     },
     ResetWindowHeight,
-    #[knuffel(skip)]
     ResetWindowHeightById(u64),
     SwitchPresetColumnWidth,
     SwitchPresetColumnWidthBack,
     SwitchPresetWindowWidth,
     SwitchPresetWindowWidthBack,
-    #[knuffel(skip)]
     SwitchPresetWindowWidthById(u64),
-    #[knuffel(skip)]
     SwitchPresetWindowWidthBackById(u64),
     SwitchPresetWindowHeight,
     SwitchPresetWindowHeightBack,
-    #[knuffel(skip)]
     SwitchPresetWindowHeightById(u64),
-    #[knuffel(skip)]
     SwitchPresetWindowHeightBackById(u64),
     MaximizeColumn,
     MaximizeWindowToEdges,
-    #[knuffel(skip)]
     MaximizeWindowToEdgesById(u64),
-    SetColumnWidth(#[knuffel(argument, str)] SizeChange),
+    SetColumnWidth(SizeChange),
     ExpandColumnToAvailableWidth,
-    SwitchLayout(#[knuffel(argument, str)] LayoutSwitchTarget),
+    SwitchLayout(LayoutSwitchTarget),
     ShowHotkeyOverlay,
     MoveWorkspaceToMonitorLeft,
     MoveWorkspaceToMonitorRight,
@@ -523,77 +481,52 @@ pub enum Action {
     MoveWorkspaceToMonitorPrevious,
     MoveWorkspaceToMonitorNext,
     ToggleWindowFloating,
-    #[knuffel(skip)]
     ToggleWindowFloatingById(u64),
     MoveWindowToFloating,
-    #[knuffel(skip)]
     MoveWindowToFloatingById(u64),
     MoveWindowToTiling,
-    #[knuffel(skip)]
     MoveWindowToTilingById(u64),
     FocusFloating,
     FocusTiling,
     SwitchFocusBetweenFloatingAndTiling,
-    #[knuffel(skip)]
     MoveFloatingWindowById {
         id: Option<u64>,
         x: PositionChange,
         y: PositionChange,
     },
     ToggleWindowRuleOpacity,
-    #[knuffel(skip)]
     ToggleWindowRuleOpacityById(u64),
     SetDynamicCastWindow,
-    #[knuffel(skip)]
     SetDynamicCastWindowById(u64),
-    SetDynamicCastMonitor(#[knuffel(argument)] Option<String>),
+    SetDynamicCastMonitor(Option<String>),
     ClearDynamicCastTarget,
-    #[knuffel(skip)]
     StopCast(u64),
     ToggleOverview,
     OpenOverview,
     CloseOverview,
-    #[knuffel(skip)]
     ToggleWindowUrgent(u64),
-    #[knuffel(skip)]
     SetWindowUrgent(u64),
-    #[knuffel(skip)]
     UnsetWindowUrgent(u64),
-    #[knuffel(skip)]
-    LoadConfigFile(#[knuffel(argument)] Option<String>),
-    #[knuffel(skip)]
+    LoadConfigFile(Option<String>),
     MruAdvance {
         direction: MruDirection,
         scope: Option<MruScope>,
         filter: Option<MruFilter>,
     },
-    #[knuffel(skip)]
     MruConfirm,
-    #[knuffel(skip)]
     MruCancel,
-    #[knuffel(skip)]
     MruCloseCurrentWindow,
-    #[knuffel(skip)]
     MruFirst,
-    #[knuffel(skip)]
     MruLast,
-    #[knuffel(skip)]
     MruSetScope(MruScope),
-    #[knuffel(skip)]
     MruCycleScope,
-    #[knuffel(skip)]
     GlobalShortcutActivateAction(u32),
-    #[knuffel(skip)]
     GlobalShortcutDeactivateAction(u32),
-    #[knuffel(skip)]
     XxHotkeyPress(u32),
-    #[knuffel(skip)]
     XxHotkeyRelease(u32),
-    #[knuffel(skip)]
     ForceSendFrameCallbacks,
 
-    // Doesn't look like knuffel allows gating on #[cfg(test)]...
-    #[knuffel(skip)]
+    // Used in tests
     TestAction,
 }
 
@@ -994,365 +927,6 @@ impl From<WorkspaceReferenceArg> for WorkspaceReference {
             WorkspaceReferenceArg::Index(i) => Self::Index(i),
             WorkspaceReferenceArg::Name(n) => Self::Name(n),
         }
-    }
-}
-
-impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for WorkspaceReference {
-    fn type_check(
-        type_name: &Option<knuffel::span::Spanned<knuffel::ast::TypeName, S>>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) {
-        if let Some(type_name) = &type_name {
-            ctx.emit_error(DecodeError::unexpected(
-                type_name,
-                "type name",
-                "no type name expected for this node",
-            ));
-        }
-    }
-
-    fn raw_decode(
-        val: &knuffel::span::Spanned<knuffel::ast::Literal, S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<WorkspaceReference, DecodeError<S>> {
-        match &**val {
-            knuffel::ast::Literal::String(ref s) => Ok(WorkspaceReference::Name(s.clone().into())),
-            knuffel::ast::Literal::Int(ref value) => match value.try_into() {
-                Ok(v) => Ok(WorkspaceReference::Index(v)),
-                Err(e) => {
-                    ctx.emit_error(DecodeError::conversion(val, e));
-                    Ok(WorkspaceReference::Index(0))
-                }
-            },
-            _ => {
-                ctx.emit_error(DecodeError::unsupported(
-                    val,
-                    "Unsupported value, only numbers and strings are recognized",
-                ));
-                Ok(WorkspaceReference::Index(0))
-            }
-        }
-    }
-}
-
-impl<S> knuffel::Decode<S> for Binds
-where
-    S: knuffel::traits::ErrorSpan,
-{
-    fn decode_node(
-        node: &knuffel::ast::SpannedNode<S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<Self, DecodeError<S>> {
-        expect_only_children(node, ctx);
-
-        let mut nodes: Vec<&knuffel::ast::SpannedNode<S>> = Vec::new();
-        let mut binds: Vec<Bind> = Vec::new();
-
-        for child in node.children() {
-            match Bind::decode_node(child, ctx) {
-                Err(e) => {
-                    ctx.emit_error(e);
-                }
-                Ok(bind) => {
-                    let conflict = binds
-                        .iter()
-                        .position(|prev| prev.key.conflicts_with(&bind.key));
-                    if let Some(idx) = conflict {
-                        // Even though it's technically incorrect, we use
-                        // `DecodeError::Missing` here because it labels the bind with
-                        // "node starts here", which is the least bad option
-                        ctx.emit_error(DecodeError::missing(
-                            nodes[idx],
-                            "keybind first defined here",
-                        ));
-
-                        ctx.emit_error(DecodeError::unexpected(
-                            &child.node_name,
-                            "keybind",
-                            if binds[idx].key == bind.key {
-                                "duplicate keybind later defined here"
-                            } else {
-                                "conflicting keybind later defined here"
-                            },
-                        ));
-                    } else {
-                        nodes.push(child);
-                        binds.push(bind);
-                    }
-                }
-            }
-        }
-
-        Ok(Self(binds))
-    }
-}
-
-impl<S> knuffel::Decode<S> for Bind
-where
-    S: knuffel::traits::ErrorSpan,
-{
-    fn decode_node(
-        node: &knuffel::ast::SpannedNode<S>,
-        ctx: &mut knuffel::decode::Context<S>,
-    ) -> Result<Self, DecodeError<S>> {
-        if let Some(type_name) = &node.type_name {
-            ctx.emit_error(DecodeError::unexpected(
-                type_name,
-                "type name",
-                "no type name expected for this node",
-            ));
-        }
-
-        for val in node.arguments.iter() {
-            ctx.emit_error(DecodeError::unexpected(
-                &val.literal,
-                "argument",
-                "no arguments expected for this node",
-            ));
-        }
-
-        let key = node
-            .node_name
-            .parse::<Key>()
-            .map_err(|e| DecodeError::conversion(&node.node_name, e.wrap_err("invalid keybind")))?;
-
-        let mut repeat = None;
-        let mut repeat_node = None;
-        let mut pass_through = None;
-        let mut cooldown = None;
-        let mut allow_when_locked = false;
-        let mut allow_when_locked_node = None;
-        let mut allow_inhibiting = true;
-        let mut hotkey_overlay_title = None;
-
-        for (name, val) in &node.properties {
-            match &***name {
-                "repeat" => {
-                    repeat = Some(knuffel::traits::DecodeScalar::decode(val, ctx)?);
-                    repeat_node = Some(name);
-                }
-                "pass-through" => {
-                    pass_through = Some(knuffel::traits::DecodeScalar::decode(val, ctx)?);
-
-                    // Supporting this for mouse binds would be a bit weird. Mouse binds trigger
-                    // compositor gestures, so should pass-through also trigger the corresponding
-                    // gesture, on top of the bind? If yes, then there are some conflicts, e.g. with
-                    // toggle-overview and the Mod+LMB move grab or LMB press-to-close-overview.
-                    //
-                    // All in all, this needs design, and I'm not sure why you'd want pass-through
-                    // mouse binds anyway, so, let's do keyboard only for now.
-                    if !key.trigger.is_keyboard() {
-                        ctx.emit_error(DecodeError::unexpected(
-                            name,
-                            "property",
-                            "pass-through is only supported for keyboard binds",
-                        ));
-                    }
-                }
-                "cooldown-ms" => {
-                    cooldown = Some(Duration::from_millis(
-                        knuffel::traits::DecodeScalar::decode(val, ctx)?,
-                    ));
-                }
-                "allow-when-locked" => {
-                    allow_when_locked = knuffel::traits::DecodeScalar::decode(val, ctx)?;
-                    allow_when_locked_node = Some(name);
-                }
-                "allow-inhibiting" => {
-                    allow_inhibiting = knuffel::traits::DecodeScalar::decode(val, ctx)?;
-                }
-                "hotkey-overlay-title" => {
-                    hotkey_overlay_title = Some(knuffel::traits::DecodeScalar::decode(val, ctx)?);
-                }
-                name_str => {
-                    ctx.emit_error(DecodeError::unexpected(
-                        name,
-                        "property",
-                        format!("unexpected property `{}`", name_str.escape_default()),
-                    ));
-                }
-            }
-        }
-
-        // If the action is invalid but the key is fine, we still want to return something.
-        // That way, the parent can handle the existence of duplicate keybinds,
-        // even if their contents are not valid.
-        let dummy = Self {
-            key,
-            action: BoundAction::Press(Action::Spawn(vec![])),
-            repeat: true,
-            pass_through: None,
-            cooldown: None,
-            allow_when_locked: false,
-            allow_inhibiting: true,
-            hotkey_overlay_title: None,
-        };
-
-        // direct_action is an action node that is not wrapped in a press or release section
-        let mut direct_action: Option<Action> = None;
-        let mut press_action: Option<Action> = None;
-        let mut release_action: Option<Action> = None;
-
-        let decode_action = |ctx: &mut knuffel::decode::Context<S>,
-                             child: &knuffel::ast::SpannedNode<S>| {
-            match Action::decode_node(child, ctx) {
-                Ok(action) => Some(action),
-                Err(e) => {
-                    ctx.emit_error(e);
-                    None
-                }
-            }
-        };
-
-        for child in node.children() {
-            let child_name = &*child.node_name;
-            let child_name: &str = child_name.as_ref();
-
-            if child_name == "press" || child_name == "release" {
-                let is_press = child_name == "press";
-                let slot = if is_press {
-                    &mut press_action
-                } else {
-                    &mut release_action
-                };
-
-                if slot.is_some() {
-                    ctx.emit_error(DecodeError::unexpected(
-                        &child.node_name,
-                        "section",
-                        format!("duplicate `{child_name}` section"),
-                    ));
-                    continue;
-                }
-
-                if direct_action.is_some() {
-                    ctx.emit_error(DecodeError::unexpected(
-                        &child.node_name,
-                        "section",
-                        "cannot mix direct actions with press/release sections",
-                    ));
-                    continue;
-                }
-
-                // The action is the section's single child node.
-                let mut children = child.children();
-                let Some(action_child) = children.next() else {
-                    ctx.emit_error(DecodeError::missing(
-                        child,
-                        format!("expected an action for this {child_name} section"),
-                    ));
-                    continue;
-                };
-
-                for unwanted_child in children {
-                    ctx.emit_error(DecodeError::unexpected(
-                        unwanted_child,
-                        "node",
-                        "only one action is allowed per keybind",
-                    ));
-                }
-
-                *slot = decode_action(ctx, action_child);
-            } else {
-                if direct_action.is_some() {
-                    ctx.emit_error(DecodeError::unexpected(
-                        &child.node_name,
-                        "node",
-                        "only one action is allowed per keybind",
-                    ));
-                    continue;
-                }
-
-                if press_action.is_some() || release_action.is_some() {
-                    ctx.emit_error(DecodeError::unexpected(
-                        &child.node_name,
-                        "node",
-                        "cannot mix direct actions with press/release sections",
-                    ));
-                    continue;
-                }
-
-                direct_action = decode_action(ctx, child);
-            }
-        }
-
-        let press_action = press_action.or(direct_action);
-
-        if release_action.is_some() && key.trigger.is_scroll() {
-            ctx.emit_error(DecodeError::unexpected(
-                node,
-                "bind",
-                "release sections are not supported for scroll binds",
-            ));
-            release_action = None;
-        }
-
-        if let Some(node) = repeat_node {
-            if repeat == Some(true) && press_action.is_none() && release_action.is_some() {
-                ctx.emit_error(DecodeError::unexpected(
-                    node,
-                    "property",
-                    "release-only binds cannot repeat",
-                ));
-            }
-        }
-
-        if let Some(node) = allow_when_locked_node {
-            for action in press_action.iter().chain(release_action.iter()) {
-                if !matches!(action, Action::Spawn(_) | Action::SpawnSh(_)) {
-                    ctx.emit_error(DecodeError::unexpected(
-                        node,
-                        "property",
-                        "allow-when-locked can only be set on spawn binds",
-                    ));
-                }
-            }
-        }
-
-        // The toggle-inhibit action must always be uninhibitable.
-        // Otherwise, it would be impossible to trigger it.
-        if matches!(press_action, Some(Action::ToggleKeyboardShortcutsInhibit))
-            || matches!(release_action, Some(Action::ToggleKeyboardShortcutsInhibit))
-        {
-            allow_inhibiting = false;
-        }
-
-        let repeat = match repeat {
-            Some(value) => value,
-            None => release_action.is_none(),
-        };
-
-        let action = match (press_action, release_action) {
-            (Some(press), Some(release)) => BoundAction::Both { press, release },
-            (Some(press), None) => BoundAction::Press(press),
-            (None, Some(release)) => BoundAction::Release(release),
-            (None, None) => {
-                // If a press or release section was present, an error about its missing or
-                // invalid action was already emitted above.
-                let has_section = node.children().any(|child| {
-                    let name = child.node_name.as_ref();
-                    name == "press" || name == "release"
-                });
-                if !has_section {
-                    ctx.emit_error(DecodeError::missing(
-                        node,
-                        "expected an action for this keybind",
-                    ));
-                }
-                return Ok(dummy);
-            }
-        };
-
-        Ok(Self {
-            key,
-            action,
-            repeat,
-            pass_through,
-            cooldown,
-            allow_when_locked,
-            allow_inhibiting,
-            hotkey_overlay_title,
-        })
     }
 }
 

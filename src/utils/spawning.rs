@@ -310,7 +310,7 @@ fn prepare_spawnserver() -> Option<async_process::Child> {
         std::process::Command::new(env::current_exe().ok()?)
     };
 
-    spawnserver.arg0("niri-spawnserver");
+    spawnserver.arg0("idwt-spawnserver");
     let limit_args = [&ORIGINAL_NOFILE_RLIMIT_CUR, &ORIGINAL_NOFILE_RLIMIT_MAX]
         .map(|limit| limit.load(Ordering::SeqCst).to_string());
     spawnserver.args(limit_args);

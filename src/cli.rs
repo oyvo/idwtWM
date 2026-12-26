@@ -7,14 +7,14 @@ use niri_ipc::{Action, OutputAction};
 use crate::utils::version;
 
 #[derive(Parser)]
-#[command(author, version = version(), about, long_about = None)]
+#[command(name = "idwt", author, version = version(), about = "A minimal Wayland window manager", long_about = None)]
 #[command(args_conflicts_with_subcommands = true)]
 #[command(subcommand_value_name = "SUBCOMMAND")]
 #[command(subcommand_help_heading = "Subcommands")]
 pub struct Cli {
     /// Path to config file (default: `$XDG_CONFIG_HOME/idwt/config.lua`).
     ///
-    /// This can also be set with the `NIRI_CONFIG` environment variable. If both are set, the
+    /// This can also be set with the `IDWT_CONFIG` environment variable. If both are set, the
     /// command line argument takes precedence.
     #[arg(short, long)]
     pub config: Option<PathBuf>,
@@ -35,7 +35,7 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Sub {
-    /// Communicate with the running niri instance.
+    /// Communicate with the running idwt instance.
     Msg {
         #[command(subcommand)]
         msg: Msg,
@@ -50,7 +50,7 @@ pub enum Sub {
     Validate {
         /// Path to config file (default: `$XDG_CONFIG_HOME/idwt/config.lua`).
         ///
-        /// This can also be set with the `NIRI_CONFIG` environment variable. If both are set, the
+        /// This can also be set with the `IDWT_CONFIG` environment variable. If both are set, the
         /// command line argument takes precedence.
         #[arg(short, long)]
         config: Option<PathBuf>,
@@ -94,7 +94,7 @@ pub enum Msg {
     Output {
         /// Output name.
         ///
-        /// Run `niri msg outputs` to see the output names.
+        /// Run `idwt msg outputs` to see the output names.
         #[arg()]
         output: String,
         /// Configuration to apply.
@@ -103,9 +103,9 @@ pub enum Msg {
     },
     /// Start continuously receiving events from the compositor.
     EventStream,
-    /// Print the version of the running niri instance.
+    /// Print the version of the running idwt instance.
     Version,
-    /// Request an error from the running niri instance.
+    /// Request an error from the running idwt instance.
     RequestError,
     /// Print the overview state.
     OverviewState,

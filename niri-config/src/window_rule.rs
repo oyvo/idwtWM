@@ -1,5 +1,7 @@
 use knuffel::errors::DecodeError;
 use niri_ipc::ColumnDisplay;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::appearance::{
     BackgroundEffect, BackgroundEffectRule, BlockOutFrom, BorderRule, CornerRadius, ShadowRule,
@@ -9,11 +11,67 @@ use crate::layout::DefaultPresetSize;
 use crate::utils::{MergeWith, RegexEq};
 use crate::FloatOrInt;
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+fn deserialize_match_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Match>, D::Error> {
+    struct MatchListVisitor;
+
+    impl<'de> Visitor<'de> for MatchListVisitor {
+        type Value = Vec<Match>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a match table or a list of match tables")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rv = Vec::new();
+            while let Some(item) = seq.next_element::<Match>()? {
+                rv.push(item);
+            }
+            Ok(rv)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let one = Match::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(vec![one])
+        }
+    }
+
+    deserializer.deserialize_any(MatchListVisitor)
+}
+
+fn deserialize_string_or_vec<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(s) => Ok(vec![s]),
+        OneOrMany::Many(v) => Ok(v),
+    }
+}
+
+fn deserialize_opt_column_display<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ColumnDisplay>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    opt.map(|s| s.parse::<ColumnDisplay>().map_err(de::Error::custom))
+        .transpose()
+}
+
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct WindowRule {
     #[knuffel(children(name = "match"))]
+    #[serde(default, alias = "match", deserialize_with = "deserialize_match_list")]
     pub matches: Vec<Match>,
     #[knuffel(children(name = "exclude"))]
+    #[serde(default, alias = "exclude", deserialize_with = "deserialize_match_list")]
     pub excludes: Vec<Match>,
 
     // Rules applied at initial configure.
@@ -22,6 +80,7 @@ pub struct WindowRule {
     #[knuffel(child)]
     pub default_window_height: Option<DefaultPresetSize>,
     #[knuffel(children(name = "open-on-output"), unwrap(argument))]
+    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub open_on_output: Vec<String>,
     #[knuffel(child, unwrap(argument))]
     pub open_on_workspace: Option<String>,
@@ -73,6 +132,7 @@ pub struct WindowRule {
     #[knuffel(child, unwrap(argument))]
     pub variable_refresh_rate: Option<VrrRule>,
     #[knuffel(child, unwrap(argument, str))]
+    #[serde(default, deserialize_with = "deserialize_opt_column_display")]
     pub default_column_display: Option<ColumnDisplay>,
     #[knuffel(child)]
     pub default_floating_position: Option<FloatingPosition>,
@@ -101,7 +161,8 @@ pub enum VrrRule {
 }
 
 /// Rules for popup surfaces.
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct PopupsRule {
     #[knuffel(child, unwrap(argument))]
     pub opacity: Option<f32>,
@@ -136,7 +197,8 @@ impl MergeWith<PopupsRule> for ResolvedPopupsRules {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Match {
     #[knuffel(property, str)]
     pub app_id: Option<RegexEq>,
@@ -158,29 +220,38 @@ pub struct Match {
     pub at_startup: Option<bool>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct FloatingPosition {
     #[knuffel(property)]
     pub x: FloatOrInt<-65535, 65535>,
     #[knuffel(property)]
     pub y: FloatOrInt<-65535, 65535>,
     #[knuffel(property, default)]
+    #[serde(default)]
     pub relative_to: RelativeTo,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum OnXdgActivate {
     Ignore,
+    #[serde(alias = "set-urgent")]
     SetUrgent,
     Focus,
 }
 
-#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum RelativeTo {
     #[default]
+    #[serde(alias = "top-left")]
     TopLeft,
+    #[serde(alias = "top-right")]
     TopRight,
+    #[serde(alias = "bottom-left")]
     BottomLeft,
+    #[serde(alias = "bottom-right")]
     BottomRight,
     Top,
     Bottom,
@@ -218,6 +289,29 @@ impl<S: knuffel::traits::ErrorSpan> knuffel::DecodeScalar<S> for VrrRule {
                 expected: knuffel::errors::ExpectedType::no_type(),
                 rust_type: stringify!(VrrRule),
             });
+        }
+    }
+}
+
+
+impl<'de> Deserialize<'de> for VrrRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum VrrRuleDe {
+            Bool(bool),
+            Str(String),
+        }
+
+        const ERROR: &str = "expected `true`, `\"fullscreen-only\"`, or `false`";
+        match VrrRuleDe::deserialize(deserializer)? {
+            VrrRuleDe::Bool(b) => Ok(if b { VrrRule::On } else { VrrRule::Off }),
+            VrrRuleDe::Str(s) => match s.as_str() {
+                "true" | "on" => Ok(VrrRule::On),
+                "false" | "off" => Ok(VrrRule::Off),
+                "fullscreen-only" | "fullscreen_only" => Ok(VrrRule::FullscreenOnly),
+                _ => Err(de::Error::custom(ERROR)),
+            },
         }
     }
 }

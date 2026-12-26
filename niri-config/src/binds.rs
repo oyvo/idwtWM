@@ -2,6 +2,8 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use bitflags::bitflags;
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use knuffel::errors::DecodeError;
 use miette::miette;
 use niri_ipc::{
@@ -204,7 +206,8 @@ bitflags! {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct SwitchBinds {
     #[knuffel(child)]
     pub lid_open: Option<SwitchAction>,
@@ -1502,6 +1505,1106 @@ impl FromStr for Key {
         }
 
         Ok(Key { trigger, modifiers })
+    }
+}
+
+
+fn default_true() -> bool {
+    true
+}
+
+impl<'de> Deserialize<'de> for SwitchAction {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SpawnTable {
+            spawn: OneOrMany,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SwitchActionDe {
+            Table(SpawnTable),
+            Direct(OneOrMany),
+        }
+
+        let raw = match SwitchActionDe::deserialize(deserializer)? {
+            SwitchActionDe::Table(t) => t.spawn,
+            SwitchActionDe::Direct(d) => d,
+        };
+        let spawn = match raw {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        };
+        Ok(Self { spawn })
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceReference {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct WsRefVisitor;
+
+        impl Visitor<'_> for WsRefVisitor {
+            type Value = WorkspaceReference;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a workspace index (0..=255) or workspace name string")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                u8::try_from(v)
+                    .map(WorkspaceReference::Index)
+                    .map_err(|_| E::custom(format!("workspace index {v} out of range (0..=255)")))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                u8::try_from(v)
+                    .map(WorkspaceReference::Index)
+                    .map_err(|_| E::custom(format!("workspace index {v} out of range (0..=255)")))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(WorkspaceReference::Name(v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(WorkspaceReference::Name(v))
+            }
+        }
+
+        deserializer.deserialize_any(WsRefVisitor)
+    }
+}
+
+fn parse_unit_action(name: &str) -> Option<Action> {
+    match name {
+        "suspend" => Some(Action::Suspend),
+        "power_off_monitors" => Some(Action::PowerOffMonitors),
+        "power_on_monitors" => Some(Action::PowerOnMonitors),
+        "toggle_debug_tint" => Some(Action::ToggleDebugTint),
+        "debug_toggle_opaque_regions" => Some(Action::DebugToggleOpaqueRegions),
+        "debug_toggle_damage" => Some(Action::DebugToggleDamage),
+        "toggle_touchpad" => Some(Action::ToggleTouchpad),
+        "toggle_keyboard_shortcuts_inhibit" => Some(Action::ToggleKeyboardShortcutsInhibit),
+        "close_window" => Some(Action::CloseWindow),
+        "fullscreen_window" => Some(Action::FullscreenWindow),
+        "toggle_windowed_fullscreen" => Some(Action::ToggleWindowedFullscreen),
+        "set_window_fullscreen" => Some(Action::SetWindowFullscreen),
+        "unset_window_fullscreen" => Some(Action::UnsetWindowFullscreen),
+        "set_window_maximized_to_edges" => Some(Action::SetWindowMaximizedToEdges),
+        "unset_window_maximized_to_edges" => Some(Action::UnsetWindowMaximizedToEdges),
+        "set_windowed_fullscreen" => Some(Action::SetWindowedFullscreen),
+        "unset_windowed_fullscreen" => Some(Action::UnsetWindowedFullscreen),
+        "focus_panel_next" => Some(Action::FocusPanelNext),
+        "focus_panel_previous" => Some(Action::FocusPanelPrevious),
+        "focus_column_left" => Some(Action::FocusColumnLeft),
+        "focus_column_right" => Some(Action::FocusColumnRight),
+        "focus_column_first" => Some(Action::FocusColumnFirst),
+        "focus_column_last" => Some(Action::FocusColumnLast),
+        "focus_column_right_or_first" => Some(Action::FocusColumnRightOrFirst),
+        "focus_column_left_or_last" => Some(Action::FocusColumnLeftOrLast),
+        "focus_window_or_monitor_up" => Some(Action::FocusWindowOrMonitorUp),
+        "focus_window_or_monitor_down" => Some(Action::FocusWindowOrMonitorDown),
+        "focus_column_or_monitor_left" => Some(Action::FocusColumnOrMonitorLeft),
+        "focus_column_or_monitor_right" => Some(Action::FocusColumnOrMonitorRight),
+        "focus_window_down" => Some(Action::FocusWindowDown),
+        "focus_window_up" => Some(Action::FocusWindowUp),
+        "focus_window_down_or_column_left" => Some(Action::FocusWindowDownOrColumnLeft),
+        "focus_window_down_or_column_right" => Some(Action::FocusWindowDownOrColumnRight),
+        "focus_window_up_or_column_left" => Some(Action::FocusWindowUpOrColumnLeft),
+        "focus_window_up_or_column_right" => Some(Action::FocusWindowUpOrColumnRight),
+        "focus_window_or_workspace_down" => Some(Action::FocusWindowOrWorkspaceDown),
+        "focus_window_or_workspace_up" => Some(Action::FocusWindowOrWorkspaceUp),
+        "focus_window_top" => Some(Action::FocusWindowTop),
+        "focus_window_bottom" => Some(Action::FocusWindowBottom),
+        "focus_window_down_or_top" => Some(Action::FocusWindowDownOrTop),
+        "focus_window_up_or_bottom" => Some(Action::FocusWindowUpOrBottom),
+        "move_column_left_or_to_monitor_left" => Some(Action::MoveColumnLeftOrToMonitorLeft),
+        "move_column_right_or_to_monitor_right" => Some(Action::MoveColumnRightOrToMonitorRight),
+        "move_window_down_or_to_workspace_down" => Some(Action::MoveWindowDownOrToWorkspaceDown),
+        "move_window_up_or_to_workspace_up" => Some(Action::MoveWindowUpOrToWorkspaceUp),
+        "consume_or_expel_window_left" => Some(Action::ConsumeOrExpelWindowLeft),
+        "consume_or_expel_window_right" => Some(Action::ConsumeOrExpelWindowRight),
+        "consume_window_into_column" => Some(Action::ConsumeWindowIntoColumn),
+        "expel_window_from_column" => Some(Action::ExpelWindowFromColumn),
+        "toggle_column_tabbed_display" => Some(Action::ToggleColumnTabbedDisplay),
+        "center_column" => Some(Action::CenterColumn),
+        "center_window" => Some(Action::CenterWindow),
+        "center_visible_columns" => Some(Action::CenterVisibleColumns),
+        "move_workspace_down" => Some(Action::MoveWorkspaceDown),
+        "move_workspace_up" => Some(Action::MoveWorkspaceUp),
+        "unset_workspace_name" => Some(Action::UnsetWorkspaceName),
+        "focus_monitor_left" => Some(Action::FocusMonitorLeft),
+        "focus_monitor_right" => Some(Action::FocusMonitorRight),
+        "focus_monitor_down" => Some(Action::FocusMonitorDown),
+        "focus_monitor_up" => Some(Action::FocusMonitorUp),
+        "focus_monitor_previous" => Some(Action::FocusMonitorPrevious),
+        "focus_monitor_next" => Some(Action::FocusMonitorNext),
+        "move_window_to_monitor_left" => Some(Action::MoveWindowToMonitorLeft),
+        "move_window_to_monitor_right" => Some(Action::MoveWindowToMonitorRight),
+        "move_window_to_monitor_down" => Some(Action::MoveWindowToMonitorDown),
+        "move_window_to_monitor_up" => Some(Action::MoveWindowToMonitorUp),
+        "move_window_to_monitor_previous" => Some(Action::MoveWindowToMonitorPrevious),
+        "move_window_to_monitor_next" => Some(Action::MoveWindowToMonitorNext),
+        "move_column_to_monitor_left" => Some(Action::MoveColumnToMonitorLeft),
+        "move_column_to_monitor_right" => Some(Action::MoveColumnToMonitorRight),
+        "move_column_to_monitor_down" => Some(Action::MoveColumnToMonitorDown),
+        "move_column_to_monitor_up" => Some(Action::MoveColumnToMonitorUp),
+        "move_column_to_monitor_previous" => Some(Action::MoveColumnToMonitorPrevious),
+        "move_column_to_monitor_next" => Some(Action::MoveColumnToMonitorNext),
+        "reset_window_height" => Some(Action::ResetWindowHeight),
+        "switch_preset_column_width" => Some(Action::SwitchPresetColumnWidth),
+        "switch_preset_column_width_back" => Some(Action::SwitchPresetColumnWidthBack),
+        "switch_preset_window_width" => Some(Action::SwitchPresetWindowWidth),
+        "switch_preset_window_width_back" => Some(Action::SwitchPresetWindowWidthBack),
+        "switch_preset_window_height" => Some(Action::SwitchPresetWindowHeight),
+        "switch_preset_window_height_back" => Some(Action::SwitchPresetWindowHeightBack),
+        "maximize_column" => Some(Action::MaximizeColumn),
+        "maximize_window_to_edges" => Some(Action::MaximizeWindowToEdges),
+        "expand_column_to_available_width" => Some(Action::ExpandColumnToAvailableWidth),
+        "show_hotkey_overlay" => Some(Action::ShowHotkeyOverlay),
+        "move_workspace_to_monitor_left" => Some(Action::MoveWorkspaceToMonitorLeft),
+        "move_workspace_to_monitor_right" => Some(Action::MoveWorkspaceToMonitorRight),
+        "move_workspace_to_monitor_down" => Some(Action::MoveWorkspaceToMonitorDown),
+        "move_workspace_to_monitor_up" => Some(Action::MoveWorkspaceToMonitorUp),
+        "move_workspace_to_monitor_previous" => Some(Action::MoveWorkspaceToMonitorPrevious),
+        "move_workspace_to_monitor_next" => Some(Action::MoveWorkspaceToMonitorNext),
+        "toggle_window_floating" => Some(Action::ToggleWindowFloating),
+        "move_window_to_floating" => Some(Action::MoveWindowToFloating),
+        "move_window_to_tiling" => Some(Action::MoveWindowToTiling),
+        "focus_floating" => Some(Action::FocusFloating),
+        "focus_tiling" => Some(Action::FocusTiling),
+        "switch_focus_between_floating_and_tiling" => Some(Action::SwitchFocusBetweenFloatingAndTiling),
+        "toggle_window_rule_opacity" => Some(Action::ToggleWindowRuleOpacity),
+        "set_dynamic_cast_window" => Some(Action::SetDynamicCastWindow),
+        "clear_dynamic_cast_target" => Some(Action::ClearDynamicCastTarget),
+        "toggle_overview" => Some(Action::ToggleOverview),
+        "open_overview" => Some(Action::OpenOverview),
+        "close_overview" => Some(Action::CloseOverview),
+        _ => None,
+    }
+}
+
+fn parse_action_no_arg(raw_name: &str) -> Result<Action, String> {
+    let name = raw_name.replace('-', "_");
+    if let Some(act) = parse_unit_action(&name) {
+        return Ok(act);
+    }
+    match name.as_str() {
+        "quit" => Ok(Action::Quit(false)),
+        "do_screen_transition" => Ok(Action::DoScreenTransition(None)),
+        "screenshot" => Ok(Action::Screenshot(true, true, None)),
+        "screenshot_screen" => Ok(Action::ScreenshotScreen(true, true, true, None)),
+        "screenshot_window" => Ok(Action::ScreenshotWindow(true, false, true, None)),
+        "focus_window_previous" => Ok(Action::FocusWindowPrevious(
+            MruScope::default(),
+            MruFilter::default(),
+        )),
+        "move_column_left" => Ok(Action::MoveColumnLeft(true)),
+        "move_column_right" => Ok(Action::MoveColumnRight(true)),
+        "move_column_to_first" => Ok(Action::MoveColumnToFirst(true)),
+        "move_column_to_last" => Ok(Action::MoveColumnToLast(true)),
+        "move_window_down" => Ok(Action::MoveWindowDown(true)),
+        "move_window_up" => Ok(Action::MoveWindowUp(true)),
+        "swap_window_left" => Ok(Action::SwapWindowLeft(true)),
+        "swap_window_right" => Ok(Action::SwapWindowRight(true)),
+        "focus_workspace_down" => Ok(Action::FocusWorkspaceDown(false)),
+        "focus_workspace_up" => Ok(Action::FocusWorkspaceUp(false)),
+        "focus_workspace_previous" => Ok(Action::FocusWorkspacePrevious(false)),
+        "move_window_to_workspace_down" => Ok(Action::MoveWindowToWorkspaceDown(true)),
+        "move_window_to_workspace_up" => Ok(Action::MoveWindowToWorkspaceUp(true)),
+        "move_window_to_new_workspace_below" => Ok(Action::MoveWindowToNewWorkspaceBelow(None, true)),
+        "move_window_to_new_workspace_above" => Ok(Action::MoveWindowToNewWorkspaceAbove(None, true)),
+        "move_column_to_new_workspace_below" => Ok(Action::MoveColumnToNewWorkspaceBelow(None, true)),
+        "move_column_to_new_workspace_above" => Ok(Action::MoveColumnToNewWorkspaceAbove(None, true)),
+        "move_column_to_workspace_down" => Ok(Action::MoveColumnToWorkspaceDown(true)),
+        "move_column_to_workspace_up" => Ok(Action::MoveColumnToWorkspaceUp(true)),
+        "set_dynamic_cast_monitor" => Ok(Action::SetDynamicCastMonitor(None)),
+        "change_vt"
+        | "spawn"
+        | "spawn_sh"
+        | "focus_window_in_column"
+        | "focus_column"
+        | "move_column_to_index"
+        | "set_column_display"
+        | "focus_workspace"
+        | "move_window_to_workspace"
+        | "move_column_to_workspace"
+        | "move_workspace_to_index"
+        | "move_workspace_to_monitor"
+        | "set_workspace_name"
+        | "focus_monitor"
+        | "move_window_to_monitor"
+        | "move_column_to_monitor"
+        | "set_window_width"
+        | "set_window_height"
+        | "set_column_width"
+        | "switch_layout" => Err(format!("action `{raw_name}` requires an argument")),
+        _ => Err(format!("unknown action `{raw_name}`")),
+    }
+}
+
+/// Deserializes `true`, `nil`/`()`, or an empty table `{}` for actions taking no parameters.
+struct UnitActionArg;
+
+impl<'de> Deserialize<'de> for UnitActionArg {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = UnitActionArg;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("true or an empty table {}")
+            }
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                if v {
+                    Ok(UnitActionArg)
+                } else {
+                    Err(E::custom("action value cannot be false"))
+                }
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UnitActionArg)
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UnitActionArg)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                    Ok(UnitActionArg)
+                } else {
+                    Err(de::Error::custom("this action takes no arguments"))
+                }
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                if let Some(k) = map.next_key::<String>()? {
+                    Err(de::Error::custom(format!(
+                        "this action takes no arguments (unexpected field `{k}`)"
+                    )))
+                } else {
+                    Ok(UnitActionArg)
+                }
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+fn deserialize_opt_table<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    struct OptTableVisitor<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Default + Deserialize<'de>> Visitor<'de> for OptTableVisitor<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("true or an options table")
+        }
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            if v {
+                Ok(T::default())
+            } else {
+                Err(E::custom("action value cannot be false"))
+            }
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(T::default())
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(T::default())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                Ok(T::default())
+            } else {
+                Err(de::Error::custom("expected true or an options table"))
+            }
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    deserializer.deserialize_any(OptTableVisitor(std::marker::PhantomData))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct QuitArgs {
+    #[serde(alias = "skip-confirmation")]
+    skip_confirmation: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusOptArgs {
+    #[serde(default = "default_true")]
+    focus: bool,
+}
+
+impl Default for FocusOptArgs {
+    fn default() -> Self {
+        Self { focus: true }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SkipAnimOptArgs {
+    #[serde(alias = "skip-animation")]
+    skip_animation: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenshotArgs {
+    #[serde(default = "default_true", alias = "show-pointer")]
+    show_pointer: bool,
+    #[serde(default = "default_true", alias = "send-notification")]
+    send_notification: bool,
+}
+
+impl Default for ScreenshotArgs {
+    fn default() -> Self {
+        Self {
+            show_pointer: true,
+            send_notification: true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenshotScreenArgs {
+    #[serde(default = "default_true", alias = "write-to-disk")]
+    write_to_disk: bool,
+    #[serde(default = "default_true", alias = "show-pointer")]
+    show_pointer: bool,
+    #[serde(default = "default_true", alias = "send-notification")]
+    send_notification: bool,
+}
+
+impl Default for ScreenshotScreenArgs {
+    fn default() -> Self {
+        Self {
+            write_to_disk: true,
+            show_pointer: true,
+            send_notification: true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenshotWindowArgs {
+    #[serde(default = "default_true", alias = "write-to-disk")]
+    write_to_disk: bool,
+    #[serde(default, alias = "show-pointer")]
+    show_pointer: bool,
+    #[serde(default = "default_true", alias = "send-notification")]
+    send_notification: bool,
+}
+
+impl Default for ScreenshotWindowArgs {
+    fn default() -> Self {
+        Self {
+            write_to_disk: true,
+            show_pointer: false,
+            send_notification: true,
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct FocusWindowPreviousArgs {
+    scope: MruScope,
+    filter: MruFilter,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DoScreenTransitionArgs {
+    #[serde(alias = "delay-ms")]
+    delay_ms: Option<u16>,
+}
+
+struct ActionArgSeed<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for ActionArgSeed<'_> {
+    type Value = Action;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        let raw_name = self.0;
+        let name = raw_name.replace('-', "_");
+
+        if let Some(act) = parse_unit_action(&name) {
+            let _ = UnitActionArg::deserialize(deserializer)?;
+            return Ok(act);
+        }
+
+        match name.as_str() {
+            "quit" => {
+                let args: QuitArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::Quit(args.skip_confirmation))
+            }
+            "change_vt" => Ok(Action::ChangeVt(u8::deserialize(deserializer)?)),
+            "spawn" => {
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum SpawnArg {
+                    One(String),
+                    Many(Vec<String>),
+                }
+                let cmd = match SpawnArg::deserialize(deserializer)? {
+                    SpawnArg::One(s) => vec![s],
+                    SpawnArg::Many(v) => v,
+                };
+                Ok(Action::Spawn(cmd))
+            }
+            "spawn_sh" => Ok(Action::SpawnSh(String::deserialize(deserializer)?)),
+            "do_screen_transition" => {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = Option<u16>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("true, a delay_ms integer, or { delay_ms = ... }")
+                    }
+                    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                        if v { Ok(None) } else { Err(E::custom("action value cannot be false")) }
+                    }
+                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                        u16::try_from(v).map(Some).map_err(E::custom)
+                    }
+                    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                        u16::try_from(v).map(Some).map_err(E::custom)
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                        if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                            Ok(None)
+                        } else {
+                            Err(de::Error::custom("expected true, integer, or { delay_ms = ... }"))
+                        }
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                        let t = DoScreenTransitionArgs::deserialize(
+                            de::value::MapAccessDeserializer::new(map),
+                        )?;
+                        Ok(t.delay_ms)
+                    }
+                }
+                Ok(Action::DoScreenTransition(deserializer.deserialize_any(V)?))
+            }
+            "screenshot" => {
+                let args: ScreenshotArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::Screenshot(
+                    args.show_pointer,
+                    args.send_notification,
+                    None,
+                ))
+            }
+            "screenshot_screen" => {
+                let args: ScreenshotScreenArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::ScreenshotScreen(
+                    args.write_to_disk,
+                    args.show_pointer,
+                    args.send_notification,
+                    None,
+                ))
+            }
+            "screenshot_window" => {
+                let args: ScreenshotWindowArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::ScreenshotWindow(
+                    args.write_to_disk,
+                    args.show_pointer,
+                    args.send_notification,
+                    None,
+                ))
+            }
+            "focus_window_in_column" => {
+                Ok(Action::FocusWindowInColumn(u8::deserialize(deserializer)?))
+            }
+            "focus_window_previous" => {
+                let args: FocusWindowPreviousArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::FocusWindowPrevious(args.scope, args.filter))
+            }
+            "focus_column" => Ok(Action::FocusColumn(usize::deserialize(deserializer)?)),
+            "move_column_left" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnLeft(args.focus))
+            }
+            "move_column_right" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnRight(args.focus))
+            }
+            "move_column_to_first" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnToFirst(args.focus))
+            }
+            "move_column_to_last" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnToLast(args.focus))
+            }
+            "move_column_to_index" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct MoveIdxTable {
+                    index: usize,
+                    #[serde(default = "default_true")]
+                    focus: bool,
+                }
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum MoveIdxArg {
+                    Index(usize),
+                    Table(MoveIdxTable),
+                }
+                match MoveIdxArg::deserialize(deserializer)? {
+                    MoveIdxArg::Index(i) => Ok(Action::MoveColumnToIndex(i, true)),
+                    MoveIdxArg::Table(t) => Ok(Action::MoveColumnToIndex(t.index, t.focus)),
+                }
+            }
+            "move_window_down" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveWindowDown(args.focus))
+            }
+            "move_window_up" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveWindowUp(args.focus))
+            }
+            "swap_window_left" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::SwapWindowLeft(args.focus))
+            }
+            "swap_window_right" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::SwapWindowRight(args.focus))
+            }
+            "set_column_display" => {
+                let s = String::deserialize(deserializer)?;
+                let display = s.parse::<ColumnDisplay>().map_err(de::Error::custom)?;
+                Ok(Action::SetColumnDisplay(display))
+            }
+            "focus_workspace_down" => {
+                let args: SkipAnimOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::FocusWorkspaceDown(args.skip_animation))
+            }
+            "focus_workspace_up" => {
+                let args: SkipAnimOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::FocusWorkspaceUp(args.skip_animation))
+            }
+            "focus_workspace_previous" => {
+                let args: SkipAnimOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::FocusWorkspacePrevious(args.skip_animation))
+            }
+            "focus_workspace" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct FocusWsTable {
+                    #[serde(alias = "workspace")]
+                    reference: WorkspaceReference,
+                    #[serde(default, alias = "skip-animation")]
+                    skip_animation: bool,
+                }
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum FocusWsArg {
+                    Ref(WorkspaceReference),
+                    Table(FocusWsTable),
+                }
+                match FocusWsArg::deserialize(deserializer)? {
+                    FocusWsArg::Ref(r) => Ok(Action::FocusWorkspace(r, false)),
+                    FocusWsArg::Table(t) => Ok(Action::FocusWorkspace(t.reference, t.skip_animation)),
+                }
+            }
+            "move_window_to_workspace_down" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveWindowToWorkspaceDown(args.focus))
+            }
+            "move_window_to_workspace_up" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveWindowToWorkspaceUp(args.focus))
+            }
+            "move_window_to_workspace" | "move_column_to_workspace" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct MoveWsTable {
+                    #[serde(alias = "workspace")]
+                    reference: WorkspaceReference,
+                    #[serde(default = "default_true")]
+                    focus: bool,
+                }
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum MoveWsArg {
+                    Ref(WorkspaceReference),
+                    Table(MoveWsTable),
+                }
+                let (r, focus) = match MoveWsArg::deserialize(deserializer)? {
+                    MoveWsArg::Ref(r) => (r, true),
+                    MoveWsArg::Table(t) => (t.reference, t.focus),
+                };
+                if name == "move_window_to_workspace" {
+                    Ok(Action::MoveWindowToWorkspace(r, focus))
+                } else {
+                    Ok(Action::MoveColumnToWorkspace(r, focus))
+                }
+            }
+            "move_window_to_new_workspace_below"
+            | "move_window_to_new_workspace_above"
+            | "move_column_to_new_workspace_below"
+            | "move_column_to_new_workspace_above" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct MoveNewWsTable {
+                    #[serde(default, alias = "workspace")]
+                    reference: Option<WorkspaceReference>,
+                    #[serde(default = "default_true")]
+                    focus: bool,
+                }
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = (Option<WorkspaceReference>, bool);
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("true, workspace reference, or { reference = ..., focus = ... }")
+                    }
+                    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                        if v { Ok((None, true)) } else { Err(E::custom("action value cannot be false")) }
+                    }
+                    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                        u8::try_from(v)
+                            .map(|i| (Some(WorkspaceReference::Index(i)), true))
+                            .map_err(|_| E::custom(format!("workspace index {v} out of range (0..=255)")))
+                    }
+                    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                        u8::try_from(v)
+                            .map(|i| (Some(WorkspaceReference::Index(i)), true))
+                            .map_err(|_| E::custom(format!("workspace index {v} out of range (0..=255)")))
+                    }
+                    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok((Some(WorkspaceReference::Name(v.to_string())), true))
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                        if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                            Ok((None, true))
+                        } else {
+                            Err(de::Error::custom("expected true, workspace reference, or table"))
+                        }
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                        let t = MoveNewWsTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                        Ok((t.reference, t.focus))
+                    }
+                }
+                let (r, focus) = deserializer.deserialize_any(V)?;
+                match name.as_str() {
+                    "move_window_to_new_workspace_below" => Ok(Action::MoveWindowToNewWorkspaceBelow(r, focus)),
+                    "move_window_to_new_workspace_above" => Ok(Action::MoveWindowToNewWorkspaceAbove(r, focus)),
+                    "move_column_to_new_workspace_below" => Ok(Action::MoveColumnToNewWorkspaceBelow(r, focus)),
+                    "move_column_to_new_workspace_above" => Ok(Action::MoveColumnToNewWorkspaceAbove(r, focus)),
+                    _ => unreachable!(),
+                }
+            }
+            "move_column_to_workspace_down" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnToWorkspaceDown(args.focus))
+            }
+            "move_column_to_workspace_up" => {
+                let args: FocusOptArgs = deserialize_opt_table(deserializer)?;
+                Ok(Action::MoveColumnToWorkspaceUp(args.focus))
+            }
+            "move_workspace_to_index" => {
+                Ok(Action::MoveWorkspaceToIndex(usize::deserialize(deserializer)?))
+            }
+            "move_workspace_to_monitor" => {
+                Ok(Action::MoveWorkspaceToMonitor(String::deserialize(deserializer)?))
+            }
+            "set_workspace_name" => {
+                Ok(Action::SetWorkspaceName(String::deserialize(deserializer)?))
+            }
+            "focus_monitor" => Ok(Action::FocusMonitor(String::deserialize(deserializer)?)),
+            "move_window_to_monitor" => {
+                Ok(Action::MoveWindowToMonitor(String::deserialize(deserializer)?))
+            }
+            "move_column_to_monitor" => {
+                Ok(Action::MoveColumnToMonitor(String::deserialize(deserializer)?))
+            }
+            "set_window_width" => {
+                let s = String::deserialize(deserializer)?;
+                Ok(Action::SetWindowWidth(
+                    s.parse::<SizeChange>().map_err(de::Error::custom)?,
+                ))
+            }
+            "set_window_height" => {
+                let s = String::deserialize(deserializer)?;
+                Ok(Action::SetWindowHeight(
+                    s.parse::<SizeChange>().map_err(de::Error::custom)?,
+                ))
+            }
+            "set_column_width" => {
+                let s = String::deserialize(deserializer)?;
+                Ok(Action::SetColumnWidth(
+                    s.parse::<SizeChange>().map_err(de::Error::custom)?,
+                ))
+            }
+            "switch_layout" => {
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum LayoutArg {
+                    Str(String),
+                    Idx(u8),
+                }
+                let target = match LayoutArg::deserialize(deserializer)? {
+                    LayoutArg::Str(s) => s.parse::<LayoutSwitchTarget>().map_err(de::Error::custom)?,
+                    LayoutArg::Idx(i) => i.to_string().parse::<LayoutSwitchTarget>().map_err(de::Error::custom)?,
+                };
+                Ok(Action::SwitchLayout(target))
+            }
+            "set_dynamic_cast_monitor" => {
+                #[derive(Default, Deserialize)]
+                #[serde(default, deny_unknown_fields)]
+                struct CastMonTable {
+                    output: Option<String>,
+                }
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    type Value = Option<String>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("true, an output name string, or { output = ... }")
+                    }
+                    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                        if v { Ok(None) } else { Err(E::custom("action value cannot be false")) }
+                    }
+                    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(Some(v.to_string()))
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                        if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                            Ok(None)
+                        } else {
+                            Err(de::Error::custom("expected true, output string, or table"))
+                        }
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                        let t = CastMonTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                        Ok(t.output)
+                    }
+                }
+                Ok(Action::SetDynamicCastMonitor(deserializer.deserialize_any(V)?))
+            }
+            _ => Err(de::Error::custom(format!("unknown action `{raw_name}`"))),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Action {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ActionVisitor;
+
+        impl<'de> Visitor<'de> for ActionVisitor {
+            type Value = Action;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an action name string or single-entry action table")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                parse_action_no_arg(v).map_err(E::custom)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let Some(key) = map.next_key::<String>()? else {
+                    return Err(de::Error::custom("expected an action"));
+                };
+                let action = map.next_value_seed(ActionArgSeed(&key))?;
+                if let Some(extra) = map.next_key::<String>()? {
+                    return Err(de::Error::custom(format!(
+                        "only one action is allowed (unexpected extra key `{extra}`)"
+                    )));
+                }
+                Ok(action)
+            }
+        }
+
+        deserializer.deserialize_any(ActionVisitor)
+    }
+}
+
+fn deserialize_opt_overlay_title<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TitleDe {
+        Str(String),
+        Bool(bool),
+    }
+
+    match Option::<TitleDe>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(TitleDe::Bool(false)) => Ok(Some(None)),
+        Some(TitleDe::Str(s)) => Ok(Some(Some(s))),
+        Some(TitleDe::Bool(true)) => Err(de::Error::custom(
+            "hotkey_overlay_title must be a string or false to hide",
+        )),
+    }
+}
+
+struct BindValueSeed {
+    key: Key,
+    key_str: String,
+}
+
+impl<'de> DeserializeSeed<'de> for BindValueSeed {
+    type Value = Bind;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct BindVisitor {
+            key: Key,
+            key_str: String,
+        }
+
+        impl<'de> Visitor<'de> for BindVisitor {
+            type Value = Bind;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an action name string or a bind table")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let action = parse_action_no_arg(v).map_err(E::custom)?;
+                let allow_inhibiting = !matches!(action, Action::ToggleKeyboardShortcutsInhibit);
+                Ok(Bind {
+                    key: self.key,
+                    action: BoundAction::Press(action),
+                    repeat: true,
+                    pass_through: None,
+                    cooldown: None,
+                    allow_when_locked: false,
+                    allow_inhibiting,
+                    hotkey_overlay_title: None,
+                })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut repeat: Option<bool> = None;
+                let mut pass_through: Option<bool> = None;
+                let mut cooldown: Option<Duration> = None;
+                let mut allow_when_locked = false;
+                let mut allow_when_locked_set = false;
+                let mut allow_inhibiting = true;
+                let mut hotkey_overlay_title: Option<Option<String>> = None;
+
+                let mut direct_action: Option<Action> = None;
+                let mut press_action: Option<Action> = None;
+                let mut release_action: Option<Action> = None;
+
+                while let Some(field) = map.next_key::<String>()? {
+                    match field.as_str() {
+                        "repeat" | "key_repeat" => {
+                            repeat = Some(map.next_value()?);
+                        }
+                        "pass_through" | "pass-through" => {
+                            let val: bool = map.next_value()?;
+                            if !self.key.trigger.is_keyboard() {
+                                return Err(de::Error::custom(
+                                    "pass_through is only supported for keyboard binds",
+                                ));
+                            }
+                            pass_through = Some(val);
+                        }
+                        "cooldown_ms" | "cooldown-ms" => {
+                            let ms: u64 = map.next_value()?;
+                            cooldown = Some(Duration::from_millis(ms));
+                        }
+                        "allow_when_locked" | "allow-when-locked" => {
+                            allow_when_locked = map.next_value()?;
+                            allow_when_locked_set = true;
+                        }
+                        "allow_inhibiting" | "allow-inhibiting" => {
+                            allow_inhibiting = map.next_value()?;
+                        }
+                        "hotkey_overlay_title" | "hotkey-overlay-title" => {
+                            struct TitleSeed;
+                            impl<'de> DeserializeSeed<'de> for TitleSeed {
+                                type Value = Option<Option<String>>;
+                                fn deserialize<D: Deserializer<'de>>(
+                                    self,
+                                    d: D,
+                                ) -> Result<Self::Value, D::Error> {
+                                    deserialize_opt_overlay_title(d)
+                                }
+                            }
+                            hotkey_overlay_title = map.next_value_seed(TitleSeed)?;
+                        }
+                        "press" => {
+                            if direct_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "cannot mix direct actions with press/release sections",
+                                ));
+                            }
+                            if press_action.is_some() {
+                                return Err(de::Error::custom("duplicate `press` section"));
+                            }
+                            press_action = Some(map.next_value::<Action>()?);
+                        }
+                        "release" => {
+                            if direct_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "cannot mix direct actions with press/release sections",
+                                ));
+                            }
+                            if release_action.is_some() {
+                                return Err(de::Error::custom("duplicate `release` section"));
+                            }
+                            release_action = Some(map.next_value::<Action>()?);
+                        }
+                        "action" => {
+                            if press_action.is_some() || release_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "cannot mix direct actions with press/release sections",
+                                ));
+                            }
+                            if direct_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "only one action is allowed per keybind",
+                                ));
+                            }
+                            direct_action = Some(map.next_value::<Action>()?);
+                        }
+                        action_name => {
+                            if press_action.is_some() || release_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "cannot mix direct actions with press/release sections",
+                                ));
+                            }
+                            if direct_action.is_some() {
+                                return Err(de::Error::custom(
+                                    "only one action is allowed per keybind",
+                                ));
+                            }
+                            direct_action =
+                                Some(map.next_value_seed(ActionArgSeed(action_name))?);
+                        }
+                    }
+                }
+
+                let press_action = press_action.or(direct_action);
+
+                if release_action.is_some() && self.key.trigger.is_scroll() {
+                    return Err(de::Error::custom(
+                        "release sections are not supported for scroll binds",
+                    ));
+                }
+
+                if repeat == Some(true) && press_action.is_none() && release_action.is_some() {
+                    return Err(de::Error::custom("release-only binds cannot repeat"));
+                }
+
+                if allow_when_locked_set {
+                    for act in press_action.iter().chain(release_action.iter()) {
+                        if !matches!(act, Action::Spawn(_) | Action::SpawnSh(_)) {
+                            return Err(de::Error::custom(
+                                "allow_when_locked can only be set on spawn binds",
+                            ));
+                        }
+                    }
+                }
+
+                if matches!(press_action, Some(Action::ToggleKeyboardShortcutsInhibit))
+                    || matches!(release_action, Some(Action::ToggleKeyboardShortcutsInhibit))
+                {
+                    allow_inhibiting = false;
+                }
+
+                let repeat = repeat.unwrap_or_else(|| release_action.is_none());
+
+                let action = match (press_action, release_action) {
+                    (Some(press), Some(release)) => BoundAction::Both { press, release },
+                    (Some(press), None) => BoundAction::Press(press),
+                    (None, Some(release)) => BoundAction::Release(release),
+                    (None, None) => {
+                        return Err(de::Error::custom(format!(
+                            "expected an action for keybind `{}`",
+                            self.key_str
+                        )));
+                    }
+                };
+
+                Ok(Bind {
+                    key: self.key,
+                    action,
+                    repeat,
+                    pass_through,
+                    cooldown,
+                    allow_when_locked,
+                    allow_inhibiting,
+                    hotkey_overlay_title,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(BindVisitor {
+            key: self.key,
+            key_str: self.key_str,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Binds {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BindsVisitor;
+
+        impl<'de> Visitor<'de> for BindsVisitor {
+            type Value = Binds;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table mapping keybind strings to actions")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<de::IgnoredAny>()?.is_none() {
+                    Ok(Binds(Vec::new()))
+                } else {
+                    Err(de::Error::custom(
+                        "binds must be a table mapping keybind strings to actions",
+                    ))
+                }
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut binds: Vec<Bind> = Vec::new();
+                while let Some(key_str) = map.next_key::<String>()? {
+                    let key = key_str.parse::<Key>().map_err(|e| {
+                        de::Error::custom(format!("invalid keybind `{key_str}`: {e}"))
+                    })?;
+                    let bind = map.next_value_seed(BindValueSeed {
+                        key,
+                        key_str: key_str.clone(),
+                    })?;
+
+                    if let Some(prev) = binds.iter().find(|prev| prev.key.conflicts_with(&bind.key))
+                    {
+                        return Err(de::Error::custom(if prev.key == bind.key {
+                            format!("duplicate keybind `{key_str}`")
+                        } else {
+                            format!("conflicting keybind `{key_str}`")
+                        }));
+                    }
+
+                    binds.push(bind);
+                }
+                Ok(Binds(binds))
+            }
+        }
+
+        deserializer.deserialize_any(BindsVisitor)
     }
 }
 

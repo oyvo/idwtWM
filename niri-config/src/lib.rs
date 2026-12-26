@@ -24,6 +24,8 @@ use std::rc::Rc;
 use knuffel::errors::DecodeError;
 use knuffel::Decode as _;
 use miette::{miette, Context as _, IntoDiagnostic as _};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 #[macro_use]
 pub mod macros;
@@ -457,6 +459,205 @@ where
     }
 }
 
+
+fn deserialize_workspaces<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Workspace>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum WsListEntry {
+        Name(String),
+        Full(Workspace),
+    }
+
+    fn de_one_or_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+        match OneOrMany::deserialize(d)? {
+            OneOrMany::One(s) => Ok(vec![s]),
+            OneOrMany::Many(v) => Ok(v),
+        }
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct WsMapEntry {
+        #[serde(default, deserialize_with = "de_one_or_many")]
+        open_on_output: Vec<String>,
+        layout: Option<WorkspaceLayoutPart>,
+    }
+
+    struct WorkspacesVisitor;
+
+    impl<'de> Visitor<'de> for WorkspacesVisitor {
+        type Value = Vec<Workspace>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of workspaces or a table mapping workspace names to configs")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rv = Vec::new();
+            while let Some(entry) = seq.next_element::<WsListEntry>()? {
+                let ws = match entry {
+                    WsListEntry::Name(name) => Workspace {
+                        name: crate::workspace::WorkspaceName(name),
+                        open_on_output: Vec::new(),
+                        layout: None,
+                    },
+                    WsListEntry::Full(ws) => ws,
+                };
+                if rv
+                    .iter()
+                    .any(|prev: &Workspace| prev.name.0.eq_ignore_ascii_case(&ws.name.0))
+                {
+                    return Err(de::Error::custom(format!(
+                        "duplicate named workspace: {}",
+                        ws.name.0
+                    )));
+                }
+                rv.push(ws);
+            }
+            Ok(rv)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut rv = Vec::new();
+            while let Some((name, entry)) = map.next_entry::<String, WsMapEntry>()? {
+                if rv
+                    .iter()
+                    .any(|prev: &Workspace| prev.name.0.eq_ignore_ascii_case(&name))
+                {
+                    return Err(de::Error::custom(format!(
+                        "duplicate named workspace: {name}"
+                    )));
+                }
+                rv.push(Workspace {
+                    name: crate::workspace::WorkspaceName(name),
+                    open_on_output: entry.open_on_output,
+                    layout: entry.layout,
+                });
+            }
+            Ok(rv)
+        }
+    }
+
+    deserializer.deserialize_any(WorkspacesVisitor)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LuaConfigPart {
+    input: Option<crate::input::InputPart>,
+    outputs: Option<Outputs>,
+    spawn_at_startup: Vec<SpawnAtStartup>,
+    spawn_sh_at_startup: Vec<SpawnShAtStartup>,
+    layout: Option<LayoutPart>,
+    prefer_no_csd: Option<Flag>,
+    cursor: Option<CursorPart>,
+    screenshot_path: Option<ScreenshotPath>,
+    clipboard: Option<ClipboardPart>,
+    hotkey_overlay: Option<HotkeyOverlayPart>,
+    config_notification: Option<ConfigNotificationPart>,
+    animations: Option<crate::animations::AnimationsPart>,
+    blur: Option<BlurPart>,
+    gestures: Option<crate::gestures::GesturesPart>,
+    overview: Option<OverviewPart>,
+    environment: Option<Environment>,
+    xwayland_satellite: Option<XwaylandSatellitePart>,
+    window_rules: Vec<WindowRule>,
+    layer_rules: Vec<LayerRule>,
+    binds: Option<Binds>,
+    switch_events: Option<SwitchBinds>,
+    debug: Option<crate::debug::DebugPart>,
+    #[serde(default, deserialize_with = "deserialize_workspaces")]
+    workspaces: Vec<Workspace>,
+    recent_windows: Option<RecentWindowsPart>,
+}
+
+impl From<LuaConfigPart> for Config {
+    fn from(mut part: LuaConfigPart) -> Self {
+        let mut config = Config::default();
+
+        if let Some(input) = part.input {
+            config.input.merge_with(&input);
+        }
+        if let Some(outputs) = part.outputs {
+            config.outputs = outputs;
+        }
+        config.spawn_at_startup = part.spawn_at_startup;
+        config.spawn_sh_at_startup = part.spawn_sh_at_startup;
+        if let Some(mut layout) = part.layout {
+            if let Some(border) = layout.border.as_mut() {
+                if !border.on && !border.off {
+                    border.on = true;
+                }
+            }
+            config.layout.merge_with(&layout);
+        }
+        if let Some(prefer_no_csd) = part.prefer_no_csd {
+            config.prefer_no_csd = prefer_no_csd.0;
+        }
+        if let Some(cursor) = part.cursor {
+            config.cursor.merge_with(&cursor);
+        }
+        if let Some(screenshot_path) = part.screenshot_path {
+            config.screenshot_path = screenshot_path;
+        }
+        if let Some(clipboard) = part.clipboard {
+            config.clipboard.merge_with(&clipboard);
+        }
+        if let Some(hotkey_overlay) = part.hotkey_overlay {
+            config.hotkey_overlay.merge_with(&hotkey_overlay);
+        }
+        if let Some(config_notification) = part.config_notification {
+            config.config_notification.merge_with(&config_notification);
+        }
+        if let Some(animations) = part.animations {
+            config.animations.merge_with(&animations);
+        }
+        if let Some(blur) = part.blur {
+            config.blur.merge_with(&blur);
+        }
+        if let Some(gestures) = part.gestures {
+            config.gestures.merge_with(&gestures);
+        }
+        if let Some(overview) = part.overview {
+            config.overview.merge_with(&overview);
+        }
+        if let Some(environment) = part.environment {
+            config.environment = environment;
+        }
+        if let Some(xwayland_satellite) = part.xwayland_satellite {
+            config.xwayland_satellite.merge_with(&xwayland_satellite);
+        }
+        config.window_rules = part.window_rules;
+        config.layer_rules = part.layer_rules;
+        if let Some(binds) = part.binds {
+            config.binds = binds;
+        }
+        if let Some(switch_events) = part.switch_events {
+            config.switch_events.merge_with(&switch_events);
+        }
+        if let Some(debug) = part.debug {
+            config.debug.merge_with(&debug);
+        }
+        config.workspaces = part.workspaces;
+        if let Some(recent_windows) = part.recent_windows.take() {
+            if recent_windows.binds.is_some() {
+                config.recent_windows.binds.clear();
+            }
+            config.recent_windows.merge_with(&recent_windows);
+        }
+
+        config
+    }
+}
+
 impl Config {
     pub fn load_default() -> Self {
         let res = Config::parse(
@@ -532,6 +733,20 @@ impl Config {
     pub fn parse_mem(text: &str) -> Result<Self, ConfigIncludeError> {
         Self::parse(Path::new("config.kdl"), text).config
     }
+
+    pub fn parse_lua(path: &Path, text: &str) -> ConfigParseResult<Self, crate::lua::LuaConfigError> {
+        let (res, includes) = crate::lua::eval_lua_config::<LuaConfigPart>(Some(path), text);
+        ConfigParseResult {
+            config: res.map(Config::from),
+            includes,
+        }
+    }
+
+    pub fn parse_lua_mem(text: &str) -> Result<Self, crate::lua::LuaConfigError> {
+        let (res, _) = crate::lua::eval_lua_config::<LuaConfigPart>(None, text);
+        res.map(Config::from)
+    }
+
 }
 
 impl ConfigPath {

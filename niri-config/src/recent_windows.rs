@@ -1,4 +1,6 @@
 use knuffel::errors::DecodeError;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use smithay::input::keyboard::Keysym;
 
 use crate::utils::{expect_only_children, MergeWith};
@@ -27,7 +29,8 @@ impl Default for RecentWindows {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct RecentWindowsPart {
     #[knuffel(child)]
     pub on: bool,
@@ -84,7 +87,8 @@ impl Default for MruHighlight {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct MruHighlightPart {
     #[knuffel(child)]
     pub active_color: Option<Color>,
@@ -118,7 +122,8 @@ impl Default for MruPreviews {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct MruPreviewsPart {
     #[knuffel(child, unwrap(argument))]
     pub max_height: Option<FloatOrInt<1, 65535>>,
@@ -166,7 +171,8 @@ pub enum MruDirection {
     Backward,
 }
 
-#[derive(knuffel::DecodeScalar, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum MruScope {
     /// All windows.
     #[default]
@@ -177,13 +183,15 @@ pub enum MruScope {
     Workspace,
 }
 
-#[derive(knuffel::DecodeScalar, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum MruFilter {
     /// All windows.
     #[default]
     #[knuffel(skip)]
     All,
     /// Windows with the same app id as the active window.
+    #[serde(alias = "app-id")]
     AppId,
 }
 
@@ -413,5 +421,261 @@ where
             ));
             Ok(dummy)
         }
+    }
+}
+
+
+fn deserialize_opt_overlay_title<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum TitleDe {
+        Str(String),
+        Bool(bool),
+    }
+
+    match Option::<TitleDe>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(TitleDe::Bool(false)) => Ok(Some(None)),
+        Some(TitleDe::Str(s)) => Ok(Some(Some(s))),
+        Some(TitleDe::Bool(true)) => Err(de::Error::custom(
+            "hotkey_overlay_title must be a string or false to hide",
+        )),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct MruActionParams {
+    scope: Option<MruScope>,
+    filter: MruFilter,
+}
+
+impl Default for MruActionParams {
+    fn default() -> Self {
+        Self {
+            scope: None,
+            filter: MruFilter::All,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MruBinds {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum MruActionArg {
+            Flag(bool),
+            Params(MruActionParams),
+        }
+
+        impl<'de> Deserialize<'de> for MruActionArg {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct ArgVisitor;
+
+                impl<'de> Visitor<'de> for ArgVisitor {
+                    type Value = MruActionArg;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("true or an action options table { scope = ..., filter = ... }")
+                    }
+
+                    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                        Ok(MruActionArg::Flag(v))
+                    }
+
+                    fn visit_seq<A: SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                            Ok(MruActionArg::Params(MruActionParams::default()))
+                        } else {
+                            Err(de::Error::custom(
+                                "expected true or { scope = ..., filter = ... }",
+                            ))
+                        }
+                    }
+
+                    fn visit_map<A: MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let params = MruActionParams::deserialize(
+                            de::value::MapAccessDeserializer::new(map),
+                        )?;
+                        Ok(MruActionArg::Params(params))
+                    }
+                }
+
+                deserializer.deserialize_any(ArgVisitor)
+            }
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct MruBindTable {
+            #[serde(default)]
+            action: Option<String>,
+            #[serde(default)]
+            scope: Option<MruScope>,
+            #[serde(default)]
+            filter: MruFilter,
+            #[serde(default, alias = "next-window")]
+            next_window: Option<MruActionArg>,
+            #[serde(default, alias = "previous-window")]
+            previous_window: Option<MruActionArg>,
+            #[serde(default = "default_true")]
+            allow_inhibiting: bool,
+            #[serde(default, deserialize_with = "deserialize_opt_overlay_title")]
+            hotkey_overlay_title: Option<Option<String>>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum MruBindSpec {
+            Short(String),
+            Table(MruBindTable),
+        }
+
+        fn parse_mru_action_name<E: de::Error>(
+            name: &str,
+            scope: Option<MruScope>,
+            filter: MruFilter,
+        ) -> Result<MruAction, E> {
+            match name {
+                "next_window" | "next-window" => Ok(MruAction::NextWindow(scope, filter)),
+                "previous_window" | "previous-window" => {
+                    Ok(MruAction::PreviousWindow(scope, filter))
+                }
+                other => Err(E::custom(format!(
+                    "unknown recent_windows action `{other}`; expected `next_window` or `previous_window`"
+                ))),
+            }
+        }
+
+        struct MruBindsVisitor;
+
+        impl<'de> Visitor<'de> for MruBindsVisitor {
+            type Value = MruBinds;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a table mapping keybinds to recent_windows actions")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                    Ok(MruBinds(Vec::new()))
+                } else {
+                    Err(de::Error::custom(
+                        "recent_windows.binds must be a table mapping keybind strings to actions",
+                    ))
+                }
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut binds: Vec<MruBind> = Vec::new();
+
+                while let Some((key_str, spec)) = map.next_entry::<String, MruBindSpec>()? {
+                    let key = key_str.parse::<Key>().map_err(|e| {
+                        de::Error::custom(format!("invalid keybind `{key_str}`: {e}"))
+                    })?;
+
+                    let mut modifiers = key.modifiers;
+                    modifiers &= !key.trigger.implied_modifier();
+                    if modifiers.is_empty() {
+                        return Err(de::Error::custom(format!(
+                            "keybind `{key_str}` must have a modifier key"
+                        )));
+                    }
+                    if !key.trigger.is_keyboard() {
+                        return Err(de::Error::custom(format!(
+                            "keybind `{key_str}` must be a keyboard key (others are unsupported here for now)"
+                        )));
+                    }
+
+                    let (action, allow_inhibiting, hotkey_overlay_title) = match spec {
+                        MruBindSpec::Short(name) => (
+                            parse_mru_action_name(&name, None, MruFilter::All)?,
+                            true,
+                            None,
+                        ),
+                        MruBindSpec::Table(t) => {
+                            let count = usize::from(t.action.is_some())
+                                + usize::from(t.next_window.is_some())
+                                + usize::from(t.previous_window.is_some());
+                            if count == 0 {
+                                return Err(de::Error::custom(format!(
+                                    "expected an action for keybind `{key_str}`"
+                                )));
+                            }
+                            if count > 1 {
+                                return Err(de::Error::custom(format!(
+                                    "only one action is allowed for keybind `{key_str}`"
+                                )));
+                            }
+
+                            let action = if let Some(name) = t.action {
+                                parse_mru_action_name(&name, t.scope, t.filter)?
+                            } else if let Some(arg) = t.next_window {
+                                match arg {
+                                    MruActionArg::Flag(true) => {
+                                        MruAction::NextWindow(t.scope, t.filter)
+                                    }
+                                    MruActionArg::Flag(false) => {
+                                        return Err(de::Error::custom(
+                                            "next_window cannot be false",
+                                        ));
+                                    }
+                                    MruActionArg::Params(p) => {
+                                        MruAction::NextWindow(p.scope.or(t.scope), p.filter)
+                                    }
+                                }
+                            } else if let Some(arg) = t.previous_window {
+                                match arg {
+                                    MruActionArg::Flag(true) => {
+                                        MruAction::PreviousWindow(t.scope, t.filter)
+                                    }
+                                    MruActionArg::Flag(false) => {
+                                        return Err(de::Error::custom(
+                                            "previous_window cannot be false",
+                                        ));
+                                    }
+                                    MruActionArg::Params(p) => {
+                                        MruAction::PreviousWindow(p.scope.or(t.scope), p.filter)
+                                    }
+                                }
+                            } else {
+                                unreachable!()
+                            };
+
+                            (action, t.allow_inhibiting, t.hotkey_overlay_title)
+                        }
+                    };
+
+                    if let Some(prev) = binds.iter().find(|prev| prev.key.conflicts_with(&key)) {
+                        return Err(de::Error::custom(if prev.key == key {
+                            format!("duplicate keybind `{key_str}` in recent_windows.binds")
+                        } else {
+                            format!("conflicting keybind `{key_str}` in recent_windows.binds")
+                        }));
+                    }
+
+                    binds.push(MruBind {
+                        key,
+                        action,
+                        allow_inhibiting,
+                        hotkey_overlay_title,
+                    });
+                }
+
+                Ok(MruBinds(binds))
+            }
+        }
+
+        deserializer.deserialize_any(MruBindsVisitor)
     }
 }

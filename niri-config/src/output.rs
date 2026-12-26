@@ -6,6 +6,8 @@ use knuffel::errors::DecodeError;
 use knuffel::traits::ErrorSpan;
 use knuffel::Decode;
 use niri_ipc::{ConfiguredMode, HSyncPolarity, Transform, VSyncPolarity};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::gestures::HotCorners;
 use crate::{Color, FloatOrInt, LayoutPart};
@@ -47,7 +49,79 @@ pub struct Modeline {
     pub vsync_polarity: niri_ipc::VSyncPolarity,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq)]
+fn default_transform() -> Transform {
+    Transform::Normal
+}
+
+fn deserialize_transform<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Transform, D::Error> {
+    let s = String::deserialize(deserializer)?;
+    s.parse().map_err(de::Error::custom)
+}
+
+fn deserialize_opt_vrr<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vrr>, D::Error> {
+    struct OptVrrVisitor;
+
+    impl<'de> Visitor<'de> for OptVrrVisitor {
+        type Value = Option<Vrr>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("bool, \"on-demand\", or { on_demand = bool }")
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.then_some(Vrr { on_demand: false }))
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            match v {
+                "on-demand" | "on_demand" => Ok(Some(Vrr { on_demand: true })),
+                "on" | "true" => Ok(Some(Vrr { on_demand: false })),
+                "off" | "false" => Ok(None),
+                other => Err(E::custom(format!(
+                    "invalid variable_refresh_rate `{other}`; expected true, false, \"on-demand\", or {{ on_demand = bool }}"
+                ))),
+            }
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                Ok(Some(Vrr { on_demand: false }))
+            } else {
+                Err(de::Error::custom(
+                    "expected bool, \"on-demand\", or { on_demand = bool }",
+                ))
+            }
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            #[derive(Default, Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct VrrTable {
+                on_demand: bool,
+            }
+
+            let t = VrrTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(Some(Vrr {
+                on_demand: t.on_demand,
+            }))
+        }
+    }
+
+    deserializer.deserialize_any(OptVrrVisitor)
+}
+
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Output {
     #[knuffel(child)]
     pub off: bool,
@@ -56,6 +130,7 @@ pub struct Output {
     #[knuffel(child, unwrap(argument))]
     pub scale: Option<FloatOrInt<0, 10>>,
     #[knuffel(child, unwrap(argument, str), default = Transform::Normal)]
+    #[serde(default = "default_transform", deserialize_with = "deserialize_transform")]
     pub transform: Transform,
     #[knuffel(child)]
     pub position: Option<Position>,
@@ -66,6 +141,7 @@ pub struct Output {
     #[knuffel(child)]
     pub modeline: Option<Modeline>,
     #[knuffel(child)]
+    #[serde(default, deserialize_with = "deserialize_opt_vrr")]
     pub variable_refresh_rate: Option<Vrr>,
     #[knuffel(child)]
     pub drm_lease: bool,
@@ -126,7 +202,8 @@ pub struct OutputName {
     pub serial: Option<String>,
 }
 
-#[derive(knuffel::Decode, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Position {
     #[knuffel(property)]
     pub x: i32,
@@ -137,7 +214,8 @@ pub struct Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MaxBpc(pub niri_ipc::MaxBpc);
 
-#[derive(knuffel::Decode, Debug, Clone, PartialEq, Default)]
+#[derive(knuffel::Decode, Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Vrr {
     #[knuffel(property, default = false)]
     pub on_demand: bool,
@@ -532,6 +610,231 @@ impl<S: ErrorSpan> Decode<S> for Modeline {
             vsync_start,
             vsync_end,
             vtotal,
+            hsync_polarity,
+            vsync_polarity,
+        })
+    }
+}
+
+
+impl<'de> Deserialize<'de> for Outputs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OutputsVisitor;
+
+        impl<'de> Visitor<'de> for OutputsVisitor {
+            type Value = Outputs;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of output names to configs or a list of output tables")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut outputs = Vec::new();
+                while let Some(out) = seq.next_element::<Output>()? {
+                    if out.name.is_empty() {
+                        return Err(de::Error::custom(
+                            "output entry in list must specify `name`",
+                        ));
+                    }
+                    outputs.push(out);
+                }
+                Ok(Outputs(outputs))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut outputs = Vec::new();
+                while let Some((name, mut out)) = map.next_entry::<String, Output>()? {
+                    if out.name.is_empty() {
+                        out.name = name;
+                    } else if out.name != name {
+                        return Err(de::Error::custom(format!(
+                            "output key `{name}` does not match inner name `{}`",
+                            out.name
+                        )));
+                    }
+                    outputs.push(out);
+                }
+                Ok(Outputs(outputs))
+            }
+        }
+
+        deserializer.deserialize_any(OutputsVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for MaxBpc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let v = u8::deserialize(deserializer)?;
+        niri_ipc::MaxBpc::try_from(v)
+            .map(MaxBpc)
+            .map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for Mode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ModeTable {
+            mode: String,
+            #[serde(default)]
+            custom: bool,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ModeDe {
+            Str(String),
+            Table(ModeTable),
+        }
+
+        let (mode_str, custom) = match ModeDe::deserialize(deserializer)? {
+            ModeDe::Str(s) => (s, false),
+            ModeDe::Table(t) => (t.mode, t.custom),
+        };
+
+        let mode = ConfiguredMode::from_str(&mode_str).map_err(de::Error::custom)?;
+        if custom {
+            match mode.refresh {
+                None => {
+                    return Err(de::Error::custom(
+                        "no refresh rate found; required for custom mode",
+                    ));
+                }
+                Some(refresh) if refresh <= 0. => {
+                    return Err(de::Error::custom(
+                        "custom mode refresh rate must be > 0",
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        Ok(Mode { custom, mode })
+    }
+}
+
+impl<'de> Deserialize<'de> for Modeline {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ModelineTable {
+            clock: f64,
+            hdisplay: u16,
+            hsync_start: u16,
+            hsync_end: u16,
+            htotal: u16,
+            vdisplay: u16,
+            vsync_start: u16,
+            vsync_end: u16,
+            vtotal: u16,
+            hsync_polarity: String,
+            vsync_polarity: String,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ModelineDe {
+            Str(String),
+            Table(ModelineTable),
+        }
+
+        let raw = match ModelineDe::deserialize(deserializer)? {
+            ModelineDe::Table(t) => t,
+            ModelineDe::Str(s) => {
+                let parts: Vec<&str> = s.split_whitespace().collect();
+                if parts.len() != 11 {
+                    return Err(de::Error::custom(
+                        "modeline string must have 11 whitespace-separated fields",
+                    ));
+                }
+                let parse_u16 = |idx: usize, name: &str| -> Result<u16, D::Error> {
+                    parts[idx]
+                        .parse()
+                        .map_err(|e| de::Error::custom(format!("invalid {name}: {e}")))
+                };
+                ModelineTable {
+                    clock: parts[0]
+                        .parse()
+                        .map_err(|e| de::Error::custom(format!("invalid clock: {e}")))?,
+                    hdisplay: parse_u16(1, "hdisplay")?,
+                    hsync_start: parse_u16(2, "hsync_start")?,
+                    hsync_end: parse_u16(3, "hsync_end")?,
+                    htotal: parse_u16(4, "htotal")?,
+                    vdisplay: parse_u16(5, "vdisplay")?,
+                    vsync_start: parse_u16(6, "vsync_start")?,
+                    vsync_end: parse_u16(7, "vsync_end")?,
+                    vtotal: parse_u16(8, "vtotal")?,
+                    hsync_polarity: parts[9].to_string(),
+                    vsync_polarity: parts[10].to_string(),
+                }
+            }
+        };
+
+        let hsync_polarity =
+            HSyncPolarity::from_str(&raw.hsync_polarity).map_err(de::Error::custom)?;
+        let vsync_polarity =
+            VSyncPolarity::from_str(&raw.vsync_polarity).map_err(de::Error::custom)?;
+
+        if !(raw.hdisplay < raw.hsync_start) {
+            return Err(de::Error::custom(format!(
+                "hdisplay {} must be < hsync_start {}",
+                raw.hdisplay, raw.hsync_start
+            )));
+        }
+        if !(raw.hsync_start < raw.hsync_end) {
+            return Err(de::Error::custom(format!(
+                "hsync_start {} must be < hsync_end {}",
+                raw.hsync_start, raw.hsync_end
+            )));
+        }
+        if !(raw.hsync_end < raw.htotal) {
+            return Err(de::Error::custom(format!(
+                "hsync_end {} must be < htotal {}",
+                raw.hsync_end, raw.htotal
+            )));
+        }
+        if !(0u16 < raw.htotal) {
+            return Err(de::Error::custom(format!(
+                "htotal {} must be > 0",
+                raw.htotal
+            )));
+        }
+        if !(raw.vdisplay < raw.vsync_start) {
+            return Err(de::Error::custom(format!(
+                "vdisplay {} must be < vsync_start {}",
+                raw.vdisplay, raw.vsync_start
+            )));
+        }
+        if !(raw.vsync_start < raw.vsync_end) {
+            return Err(de::Error::custom(format!(
+                "vsync_start {} must be < vsync_end {}",
+                raw.vsync_start, raw.vsync_end
+            )));
+        }
+        if !(raw.vsync_end < raw.vtotal) {
+            return Err(de::Error::custom(format!(
+                "vsync_end {} must be < vtotal {}",
+                raw.vsync_end, raw.vtotal
+            )));
+        }
+        if !(0u16 < raw.vtotal) {
+            return Err(de::Error::custom(format!(
+                "vtotal {} must be > 0",
+                raw.vtotal
+            )));
+        }
+
+        Ok(Modeline {
+            clock: raw.clock,
+            hdisplay: raw.hdisplay,
+            hsync_start: raw.hsync_start,
+            hsync_end: raw.hsync_end,
+            htotal: raw.htotal,
+            vdisplay: raw.vdisplay,
+            vsync_start: raw.vsync_start,
+            vsync_end: raw.vsync_end,
+            vtotal: raw.vtotal,
             hsync_polarity,
             vsync_polarity,
         })

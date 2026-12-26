@@ -383,4 +383,244 @@ mod tests {
         );
         assert!(ws_bad.is_err());
     }
+
+    #[test]
+    fn batch2_modules_from_lua() {
+        use crate::input::{
+            AccelProfile, ClickMethod, Input, InputPart, ModKey, TrackLayout, WarpMouseToFocusMode,
+        };
+        use crate::layer_rule::LayerRule;
+        use crate::output::Outputs;
+        use crate::recent_windows::{RecentWindows, RecentWindowsPart};
+        use crate::utils::MergeWith;
+        use crate::window_rule::{RelativeTo, VrrRule, WindowRule};
+
+        let (outs, _) = eval_lua_config::<Outputs>(
+            None,
+            r##"return {
+                ["eDP-1"] = {
+                    scale = 1.25,
+                    transform = "90",
+                    mode = "1920x1080@60.000",
+                    position = { x = 0, y = 0 },
+                    variable_refresh_rate = "on-demand",
+                },
+            }"##,
+        );
+        let outs = outs.unwrap();
+        assert_eq!(outs.0.len(), 1);
+        assert_eq!(outs.0[0].name, "eDP-1");
+        assert!(outs.0[0].is_vrr_on_demand());
+
+        let (inp, _) = eval_lua_config::<InputPart>(
+            None,
+            r##"return {
+                mod_key = "Super",
+                workspace_auto_back_and_forth = true,
+                focus_follows_mouse = { max_scroll_amount = "0%" },
+                warp_mouse_to_focus = "center_xy",
+                keyboard = {
+                    track_layout = "window",
+                    xkb = { layout = "us,ara", options = "grp:alt_shift_toggle" },
+                },
+                touchpad = {
+                    tap = true,
+                    natural_scroll = true,
+                    click_method = "clickfinger",
+                    accel_profile = "flat",
+                    scroll_factor = { horizontal = 1.5, vertical = 2.0 },
+                },
+                mouse = {
+                    scroll_factor = 1.25,
+                },
+            }"##,
+        );
+        let inp = Input::from_part(&inp.unwrap());
+        assert_eq!(inp.mod_key, Some(ModKey::Super));
+        assert_eq!(inp.keyboard.track_layout, TrackLayout::Window);
+        assert_eq!(inp.touchpad.click_method, Some(ClickMethod::Clickfinger));
+        assert_eq!(inp.touchpad.accel_profile, Some(AccelProfile::Flat));
+        assert_eq!(
+            inp.warp_mouse_to_focus.and_then(|w| w.mode),
+            Some(WarpMouseToFocusMode::CenterXy)
+        );
+        assert_eq!(
+            inp.mouse.scroll_factor.map(|sf| sf.h_v_factors()),
+            Some((1.25, 1.25))
+        );
+
+        let (wr, _) = eval_lua_config::<WindowRule>(
+            None,
+            r##"return {
+                match = { app_id = "^kitty$", is_focused = true },
+                open_on_output = "eDP-1",
+                open_floating = true,
+                geometry_corner_radius = 12,
+                variable_refresh_rate = "fullscreen-only",
+                default_floating_position = { x = 10, y = 20, relative_to = "top_right" },
+            }"##,
+        );
+        let wr = wr.unwrap();
+        assert_eq!(wr.matches.len(), 1);
+        assert_eq!(wr.open_on_output, vec!["eDP-1"]);
+        assert_eq!(wr.variable_refresh_rate, Some(VrrRule::FullscreenOnly));
+        assert_eq!(
+            wr.default_floating_position.map(|p| p.relative_to),
+            Some(RelativeTo::TopRight)
+        );
+
+        let (lr, _) = eval_lua_config::<LayerRule>(
+            None,
+            r##"return {
+                match = { namespace = "^waybar$", layer = "top" },
+                opacity = 0.9,
+                block_out_from = "screencast",
+            }"##,
+        );
+        let lr = lr.unwrap();
+        assert_eq!(lr.matches.len(), 1);
+        assert_eq!(lr.opacity, Some(0.9));
+
+        let (rw, _) = eval_lua_config::<RecentWindowsPart>(
+            None,
+            r##"return {
+                debounce_ms = 500,
+                binds = {
+                    ["Mod+Tab"] = "next_window",
+                    ["Mod+Shift+Tab"] = { action = "previous_window", scope = "workspace", hotkey_overlay_title = false },
+                    ["Alt+Tab"] = { next_window = { filter = "app_id" }, allow_inhibiting = false },
+                },
+            }"##,
+        );
+        let rw = RecentWindows::from_part(&rw.unwrap());
+        assert_eq!(rw.debounce_ms, 500);
+        assert!(rw.binds.len() >= 3);
+    }
+
+    #[test]
+    fn batch3_binds_and_full_config_from_lua() {
+        use crate::{Action, BoundAction, Config, WorkspaceReference};
+        use std::time::Duration;
+
+        let src = r##"
+            local accent = "#7fc8ff"
+            local binds = {
+                ["Mod+T"] = { spawn = { "kitty" }, hotkey_overlay_title = "Open Terminal" },
+                ["Mod+Q"] = { action = "close_window", hotkey_overlay_title = false },
+                ["Mod+M"] = "consume_window_into_column",
+                ["Mod+F"] = "expand_column_to_available_width",
+                ["Mod+Shift+E"] = { quit = { skip_confirmation = true }, allow_inhibiting = false },
+                ["Mod+Minus"] = { set_column_width = "-10%" },
+                ["Mod+WheelScrollDown"] = { action = "focus_workspace_down", cooldown_ms = 150 },
+                ["Super+Alt+S"] = { spawn_sh = "pkill orca || exec orca", allow_when_locked = true },
+                ["Mod+Escape"] = { action = "toggle_keyboard_shortcuts_inhibit", allow_inhibiting = true },
+                ["Mod"] = { release = "toggle_overview" },
+                ["Mod+A"] = { press = "close_window", release = "toggle_overview", key_repeat = false, pass_through = true },
+            }
+
+            for i = 1, 5 do
+                binds["Mod+" .. i] = { focus_workspace = i }
+                binds["Mod+Shift+" .. i] = { move_column_to_workspace = { reference = i, focus = false } }
+            end
+
+            return {
+                prefer_no_csd = true,
+                screenshot_path = false,
+                spawn_at_startup = { { "waybar" }, "mako" },
+                spawn_sh_at_startup = { "echo hello" },
+                environment = {
+                    ELECTRON_OZONE_PLATFORM_HINT = "auto",
+                    DISPLAY = false,
+                },
+                debug = {
+                    render_drm_device = "/dev/dri/by-path/pci-0000:00:02.0-render",
+                },
+                layout = {
+                    gaps = 8,
+                    border = { width = 2, active_color = accent },
+                },
+                outputs = {
+                    ["eDP-1"] = { scale = 1.0, mode = "1920x1080@60" },
+                },
+                workspaces = {
+                    { name = "main", open_on_output = "eDP-1" },
+                    "web",
+                },
+                switch_events = {
+                    lid_close = { spawn = { "swaylock" } },
+                },
+                recent_windows = {
+                    binds = {
+                        ["Mod+Tab"] = "next_window",
+                        ["Alt+Tab"] = "next_window",
+                    },
+                },
+                binds = binds,
+            }
+        "##;
+
+        let cfg = Config::parse_lua_mem(src).unwrap();
+        assert!(cfg.prefer_no_csd);
+        assert_eq!(cfg.screenshot_path.0, None);
+        assert_eq!(cfg.spawn_at_startup.len(), 2);
+        assert_eq!(cfg.spawn_sh_at_startup.len(), 1);
+        assert!(!cfg.layout.border.off); // border table without on/off defaults to on
+        assert_eq!(cfg.layout.gaps, 8.0);
+        assert_eq!(cfg.outputs.0.len(), 1);
+        assert_eq!(cfg.workspaces.len(), 2);
+        assert_eq!(cfg.recent_windows.binds.len(), 2);
+        assert_eq!(cfg.binds.0.len(), 21);
+
+        // Verify specific bind semantics
+        let find_bind = |k: &str| {
+            let parsed_key = k.parse::<crate::Key>().unwrap();
+            cfg.binds.0.iter().find(|b| b.key == parsed_key).unwrap()
+        };
+
+        assert_eq!(
+            find_bind("Mod+WheelScrollDown").cooldown,
+            Some(Duration::from_millis(150))
+        );
+        assert!(!find_bind("Mod+Escape").allow_inhibiting); // always uninhibitable
+        assert_eq!(find_bind("Mod+Q").hotkey_overlay_title, Some(None));
+        assert!(matches!(
+            find_bind("Mod").action,
+            BoundAction::Release(Action::ToggleOverview)
+        ));
+        assert!(!find_bind("Mod").repeat);
+        assert!(matches!(
+            find_bind("Mod+A").action,
+            BoundAction::Both {
+                press: Action::CloseWindow,
+                release: Action::ToggleOverview,
+            }
+        ));
+        assert_eq!(find_bind("Mod+A").pass_through, Some(true));
+        assert!(matches!(
+            find_bind("Mod+3").action,
+            BoundAction::Press(Action::FocusWorkspace(WorkspaceReference::Index(3), false))
+        ));
+
+        // Error checks
+        assert!(Config::parse_lua_mem(
+            r#"return { binds = { ["Mod+MouseLeft"] = { action = "close_window", pass_through = true } } }"#
+        )
+        .is_err());
+        assert!(Config::parse_lua_mem(
+            r#"return { binds = { ["Mod+WheelScrollDown"] = { release = "toggle_overview" } } }"#
+        )
+        .is_err());
+        assert!(Config::parse_lua_mem(
+            r#"return { binds = { ["Mod+Q"] = { release = "close_window", key_repeat = true } } }"#
+        )
+        .is_err());
+        assert!(Config::parse_lua_mem(
+            r#"return { binds = { ["Mod+Q"] = { action = "close_window", allow_when_locked = true } } }"#
+        )
+        .is_err());
+        assert!(Config::parse_lua_mem(
+            r#"return { workspaces = { "Dev", "dev" } }"#
+        )
+        .is_err());
+    }
 }

@@ -7,6 +7,8 @@ use std::str::FromStr;
 use knuffel::errors::DecodeError;
 use knuffel::DecodeScalar;
 use miette::miette;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use smithay::input::keyboard::{keysyms, Keysym, XkbConfig};
 use smithay::reexports::input;
 
@@ -31,7 +33,8 @@ pub struct Input {
     pub mod_key_nested: Option<ModKey>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct InputPart {
     #[knuffel(child)]
     pub keyboard: Option<KeyboardPart>,
@@ -50,8 +53,10 @@ pub struct InputPart {
     #[knuffel(child)]
     pub disable_power_key_handling: Option<Flag>,
     #[knuffel(child)]
+    #[serde(default, deserialize_with = "deserialize_opt_warp_mouse_to_focus")]
     pub warp_mouse_to_focus: Option<WarpMouseToFocus>,
     #[knuffel(child)]
+    #[serde(default, deserialize_with = "deserialize_opt_focus_follows_mouse")]
     pub focus_follows_mouse: Option<FocusFollowsMouse>,
     #[knuffel(child)]
     pub workspace_auto_back_and_forth: Option<Flag>,
@@ -112,7 +117,8 @@ impl Default for Keyboard {
     }
 }
 
-#[derive(knuffel::Decode, Debug, PartialEq, Eq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct KeyboardPart {
     #[knuffel(child)]
     pub xkb: Option<Xkb>,
@@ -133,7 +139,8 @@ impl MergeWith<KeyboardPart> for Keyboard {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, PartialEq, Eq, Clone)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, PartialEq, Eq, Clone)]
+#[serde(default, deny_unknown_fields)]
 pub struct Xkb {
     #[knuffel(child, unwrap(argument), default)]
     pub rules: String,
@@ -164,7 +171,8 @@ impl Xkb {
 #[derive(PartialEq, Eq, Clone, Debug)]
 pub struct XkbFile(pub Option<String>);
 
-#[derive(knuffel::DecodeScalar, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(knuffel::DecodeScalar, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum TrackLayout {
     /// The layout change is global.
     #[default]
@@ -192,7 +200,8 @@ impl ScrollFactor {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Touchpad {
     #[knuffel(child)]
     pub off: bool,
@@ -234,7 +243,8 @@ pub struct Touchpad {
     pub pinch_sensitivity: Option<FloatOrInt<0, 100>>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Mouse {
     #[knuffel(child)]
     pub off: bool,
@@ -258,7 +268,8 @@ pub struct Mouse {
     pub scroll_factor: Option<ScrollFactor>,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Trackpoint {
     #[knuffel(child)]
     pub off: bool,
@@ -280,7 +291,8 @@ pub struct Trackpoint {
     pub middle_emulation: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Trackball {
     #[knuffel(child)]
     pub off: bool,
@@ -366,7 +378,8 @@ impl From<TapButtonMap> for input::TapButtonMap {
     }
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Tablet {
     #[knuffel(child)]
     pub off: bool,
@@ -382,7 +395,8 @@ pub struct Tablet {
     pub left_handed: bool,
 }
 
-#[derive(knuffel::Decode, Debug, Default, Clone, PartialEq)]
+#[derive(knuffel::Decode, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Touch {
     #[knuffel(child)]
     pub off: bool,
@@ -577,6 +591,260 @@ where
             }
             Err(e) => {
                 warn!("failed to expand xkb file path: {:?}", e);
+                Ok(Self(None))
+            }
+        }
+    }
+}
+
+
+fn deserialize_opt_focus_follows_mouse<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FocusFollowsMouse>, D::Error> {
+    struct OptFfmVisitor;
+
+    impl<'de> Visitor<'de> for OptFfmVisitor {
+        type Value = Option<FocusFollowsMouse>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("bool or focus_follows_mouse table")
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.then_some(FocusFollowsMouse {
+                outputs_only: None,
+                max_scroll_amount: None,
+            }))
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                Ok(Some(FocusFollowsMouse {
+                    outputs_only: None,
+                    max_scroll_amount: None,
+                }))
+            } else {
+                Err(de::Error::custom(
+                    "expected bool or focus_follows_mouse table",
+                ))
+            }
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            #[derive(Default, Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct FfmTable {
+                outputs_only: Option<bool>,
+                max_scroll_amount: Option<Percent>,
+            }
+
+            let t = FfmTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(Some(FocusFollowsMouse {
+                outputs_only: t.outputs_only,
+                max_scroll_amount: t.max_scroll_amount,
+            }))
+        }
+    }
+
+    deserializer.deserialize_any(OptFfmVisitor)
+}
+
+fn deserialize_opt_warp_mouse_to_focus<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WarpMouseToFocus>, D::Error> {
+    struct OptWarpVisitor;
+
+    impl<'de> Visitor<'de> for OptWarpVisitor {
+        type Value = Option<WarpMouseToFocus>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("bool, mode string, or { mode = ... }")
+        }
+
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok(v.then_some(WarpMouseToFocus { mode: None }))
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            let mode = v.replace('_', "-").parse().map_err(E::custom)?;
+            Ok(Some(WarpMouseToFocus { mode: Some(mode) }))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                Ok(Some(WarpMouseToFocus { mode: None }))
+            } else {
+                Err(de::Error::custom(
+                    "expected bool, mode string, or { mode = ... }",
+                ))
+            }
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            #[derive(Default, Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct WarpTable {
+                mode: Option<WarpMouseToFocusMode>,
+            }
+
+            let t = WarpTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+            Ok(Some(WarpMouseToFocus { mode: t.mode }))
+        }
+    }
+
+    deserializer.deserialize_any(OptWarpVisitor)
+}
+
+impl<'de> Deserialize<'de> for ScrollFactor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ScrollFactorVisitor;
+
+        impl<'de> Visitor<'de> for ScrollFactorVisitor {
+            type Value = ScrollFactor;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a number or { base = ..., horizontal = ..., vertical = ... }")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                if (0..=100).contains(&v) {
+                    Ok(ScrollFactor {
+                        base: Some(FloatOrInt(v as f64)),
+                        horizontal: None,
+                        vertical: None,
+                    })
+                } else {
+                    Err(E::custom("value must be between 0 and 100"))
+                }
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                if v <= 100 {
+                    Ok(ScrollFactor {
+                        base: Some(FloatOrInt(v as f64)),
+                        horizontal: None,
+                        vertical: None,
+                    })
+                } else {
+                    Err(E::custom("value must be between 0 and 100"))
+                }
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                if (0.0..=100.0).contains(&v) {
+                    Ok(ScrollFactor {
+                        base: Some(FloatOrInt(v)),
+                        horizontal: None,
+                        vertical: None,
+                    })
+                } else {
+                    Err(E::custom("value must be between 0 and 100"))
+                }
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+                    Ok(ScrollFactor::default())
+                } else {
+                    Err(de::Error::custom(
+                        "expected a number or { base = ..., horizontal = ..., vertical = ... }",
+                    ))
+                }
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Default, Deserialize)]
+                #[serde(default, deny_unknown_fields)]
+                struct SfTable {
+                    base: Option<FloatOrInt<0, 100>>,
+                    horizontal: Option<FloatOrInt<-100, 100>>,
+                    vertical: Option<FloatOrInt<-100, 100>>,
+                }
+
+                let t = SfTable::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(ScrollFactor {
+                    base: t.base,
+                    horizontal: t.horizontal,
+                    vertical: t.vertical,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(ScrollFactorVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for WarpMouseToFocusMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.replace('_', "-").parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for ModKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClickMethod {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.replace('_', "-").parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for AccelProfile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.replace('_', "-").parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScrollMethod {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.replace('_', "-").parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for TapButtonMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.replace('_', "-").parse().map_err(de::Error::custom)
+    }
+}
+
+impl<'de> Deserialize<'de> for XkbFile {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let path = PathBuf::deserialize(deserializer)?;
+        match crate::lua::resolve_and_track_path(&path) {
+            Ok(p) => match fs::read_to_string(&p) {
+                Ok(c) => Ok(Self(Some(c))),
+                Err(e) => {
+                    warn!("failed to read xkb file from {p:?}: {e}");
+                    Ok(Self(None))
+                }
+            },
+            Err(e) => {
+                warn!("failed to expand xkb file path: {e}");
                 Ok(Self(None))
             }
         }

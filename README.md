@@ -1,4 +1,4 @@
-<h1 align="center"><img alt="idwt" src="resources/idwt-logo.png"></h1>
+<h1 align="center"><img alt="idwt" src="resources/idwt-logo.png" width="300"></h1>
 <p align="center">A vertical scrollable-tiling Wayland compositor, forked from <a href="https://github.com/niri-wm/niri">niri</a>.</p>
 <p align="center">
     <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/niri-wm/niri"></a>
